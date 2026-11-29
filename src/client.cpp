@@ -2445,16 +2445,17 @@ void Hub::cancel(const std::shared_ptr<Watch>& watch) noexcept {
   Client::State* owner = nullptr;
   {
     std::unique_lock lock{mutex};
+    // A handler of the subscription that runs returns first, unless it is the
+    // one that cancels; so too when the subscription was cancelled already,
+    // such as by that handler.
+    const bool inside = std::this_thread::get_id() == deliverer;
+    changed.wait(lock, [&] { return inside || delivering != watch; });
     if (watch->released) {
       return;
     }
     watch->released = true;
     watch->phase = Phase::over;
     std::erase(watches, watch);
-    // A handler of the subscription that runs returns first, unless it is the
-    // one that cancels.
-    const bool inside = std::this_thread::get_id() == deliverer;
-    changed.wait(lock, [&] { return inside || delivering != watch; });
     owner = state;
     if (owner != nullptr) {
       ++users;

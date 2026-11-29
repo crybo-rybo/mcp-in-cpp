@@ -574,6 +574,34 @@ TEST_CASE("a handler that waits holds up only the updates after it") {
   CHECK(inbox.await(1).size() == 1);
 }
 
+TEST_CASE("a cancellation waits for a handler that cancelled its own subscription") {
+  scripted::Opened opened = open_in(mcp::Era::modern);
+  REQUIRE(opened.client.has_value());
+  scripted::Script& script = *opened.script;
+  script.respond = agreeing;
+  std::optional<mcp::Subscription> held;
+  std::promise<void> entered;
+  std::promise<void> leave;
+  std::shared_future<void> leaving = leave.get_future().share();
+  mcp::Reply<mcp::Subscription> subscription =
+      opened.client->subscribe("zoo://feed", [&](const std::string_view) {
+        held->cancel();
+        entered.set_value();
+        leaving.wait();
+      });
+  REQUIRE(subscription.has_value());
+  held.emplace(std::move(*subscription));
+  script.deliver(updated(script.await("subscriptions/listen")->id, "zoo://feed"));
+  REQUIRE(entered.get_future().wait_for(updates::patience) ==
+          std::future_status::ready);
+  // The subscription is cancelled already, and its handler still runs.
+  auto cancelling = std::async(std::launch::async, [&held] { held->cancel(); });
+  CHECK(cancelling.wait_for(50ms) == std::future_status::timeout);
+  leave.set_value();
+  REQUIRE(cancelling.wait_for(updates::patience) == std::future_status::ready);
+  CHECK(sent_of(script, "notifications/cancelled") == 1);
+}
+
 TEST_CASE("destroying a handle ends its subscription, and destroying the client ends "
           "them all quietly") {
   for (const mcp::Era era : {mcp::Era::modern, mcp::Era::legacy}) {
