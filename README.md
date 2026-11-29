@@ -41,7 +41,7 @@ int main() {
 
 Schemas, strict decoding, validation, and function binding come from
 [Scrydantic](https://github.com/crybo-rybo/scrydantic) — its
-[guide](https://github.com/crybo-rybo/scrydantic/blob/main/docs/guide.md) covers
+[guide](https://github.com/crybo-rybo/scrydantic/blob/v0.5.0/docs/guide.md) covers
 supported types, constraints, validators, and the annotations re-exported under
 `mcp::`. [`examples/weather.cpp`](examples/weather.cpp) is a complete server
 running over stdio or HTTP.
@@ -134,6 +134,11 @@ auto client = mcp::connect("http://127.0.0.1:8000/mcp", http,
   `mcp::connect(url, http)` (JSON + SSE streaming, Host/Origin validation,
   bearer auth hook), in-process `mcp::connect(server)` for testing, plus
   `mcp::Connection` and `mcp::Channel` for custom transports.
+
+Tools run concurrently, so they must be safe to call side by side:
+`mcp::serve_stdio` runs up to eight requests at once
+(`StdioOptions::concurrency`; set it to 1 to run them in order), and an HTTP
+server that handles requests on several threads calls the endpoint from each.
 
 **Not yet implemented:** OAuth authorization flows, client-side standalone GET
 streams and change subscriptions, `2026-07-28` push notifications on
