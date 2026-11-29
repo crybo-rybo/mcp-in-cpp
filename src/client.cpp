@@ -2810,6 +2810,9 @@ void Client::State::unlistened(const JsonView& document) {
     pending_.erase(found);
   }
   changed_.notify_all();
+  // A server need not close the stream it cancelled, and nothing would close
+  // it later: the subscription is no longer the client's to release.
+  static_cast<void>(channel->abandon(std::to_string(*id)));
   hub->end(watch, why);
 }
 

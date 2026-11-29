@@ -892,6 +892,29 @@ TEST_CASE("over HTTP a 2026-07-28 subscription whose stream ends tells the calle
   CHECK_FALSE(subscription->active());
 }
 
+TEST_CASE("over HTTP a 2026-07-28 subscription that the server cancels closes its "
+          "stream") {
+  fake::Http http;
+  Feed feed;
+  http.answer(http_server(mcp::Era::modern, feed));
+  mcp::Reply<mcp::Client> client = open_http(http, mcp::Era::modern);
+  REQUIRE(client.has_value());
+  Inbox inbox;
+  mcp::Reply<mcp::Subscription> subscription =
+      client->subscribe("zoo://feed", inbox.updated(), inbox.ended());
+  REQUIRE(subscription.has_value());
+  const std::string id = http.await_rpc("subscriptions/listen")->id();
+  feed.push(R"({"jsonrpc":"2.0","method":"notifications/cancelled","params":{)"
+            R"("requestId":)" +
+            id + R"(,"reason":"shutting down"}})");
+  REQUIRE(inbox.await_end().has_value());
+  // The server leaves the stream open, and the caller keeps the handle.
+  CHECK(feed.await_closed());
+  CHECK_FALSE(subscription->active());
+  CHECK(std::ranges::count(http.methods(), std::string{"notifications/cancelled"}) ==
+        0);
+}
+
 TEST_CASE("over HTTP a handshake subscription hears the session's GET stream") {
   fake::Http http;
   Feed feed;
