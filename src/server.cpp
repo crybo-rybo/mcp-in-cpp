@@ -1732,6 +1732,10 @@ std::string Connection::complete(const Request& request, const Notify& notify) c
   }
   CompletionRequest asked{.value = *typed, .arguments = {}};
   const std::optional<JsonView> context = request.param("context");
+  if (context.has_value() && context->kind() != JsonKind::null && !is_object(context)) {
+    return request.error(wire::invalid_params,
+                         "Invalid params: context must be an object");
+  }
   const std::optional<JsonView> chosen =
       is_object(context) ? context->find("arguments") : std::nullopt;
   if (chosen.has_value() && chosen->kind() != JsonKind::null) {

@@ -469,6 +469,20 @@ TEST_CASE("a provider reads the arguments chosen already") {
                                           R"("context":{"arguments":[]})")) ==
         error("5", -32602,
               "Invalid params: context.arguments must be an object of strings"));
+  // A context that is not an object is refused as a malformed one is, and an
+  // absent or null one is no context.
+  CHECK(connection.handle(
+            complete_prompt("8", "plan", "street", "Rua", R"("context":123)")) ==
+        error("8", -32602, "Invalid params: context must be an object"));
+  CHECK(connection.handle(
+            complete_prompt("9", "plan", "street", "Rua", R"("context":["city"])")) ==
+        error("9", -32602, "Invalid params: context must be an object"));
+  CHECK(connection.handle(
+            complete_prompt("10", "plan", "street", "Rua", R"("context":null)")) ==
+        error("10", -32602, "Invalid params: choose a city first"));
+  CHECK(connection.handle(
+            complete_prompt("11", "plan", "city", "Li", R"("context":{})")) ==
+        completed("11", R"({"hasMore":false,"total":2,"values":["Lima","Lisbon"]})"));
   CHECK(connection.handle(modern("6", "completion/complete",
                                  R"("ref":{"type":"ref/prompt","name":"plan"},)"
                                  R"("argument":{"name":"city"})")) ==
