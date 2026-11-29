@@ -121,9 +121,9 @@ mcp::Server zoo_server() {
 // The server on a port of its own, served until it is stopped.
 class Served {
 public:
-  // A quiet stream, such as a handshake client's GET, is written to often,
-  // since cpp-httplib stops serving only once each stream has been written to.
-  Served() : endpoint_{server_, {.keepalive = 100ms}} {
+  // The streams keep the endpoint's own keepalive, which a stop does not wait
+  // for.
+  Served() : endpoint_{server_} {
     mcp::mount(http_, "/mcp", endpoint_);
     port_ = http_.bind_to_any_port("127.0.0.1");
     thread_ = std::thread{[this] { http_.listen_after_bind(); }};
@@ -597,4 +597,26 @@ TEST_CASE("a client closes at once with subscriptions open over a socket") {
     CHECK_FALSE(watching->active());
     CHECK(inbox.ends() == 0);
   }
+}
+
+TEST_CASE("a server stops at once with the clients' streams open") {
+  std::optional<Served> served{std::in_place};
+  // A handshake session's GET stream and a subscriptions/listen stream, both
+  // quiet, which the endpoint writes to only every 15 seconds.
+  mcp::HttplibClient http;
+  mcp::Reply<mcp::Client> legacy =
+      mcp::connect(served->url(), http, options(mcp::Era::legacy));
+  mcp::Reply<mcp::Client> modern =
+      mcp::connect(served->url(), http, options(mcp::Era::modern));
+  REQUIRE(legacy.has_value());
+  REQUIRE(modern.has_value());
+  updates::Inbox inbox;
+  mcp::Reply<mcp::Subscription> watching =
+      modern->subscribe("zoo://feed", inbox.updated(), inbox.ended());
+  REQUIRE(watching.has_value());
+  const auto before = std::chrono::steady_clock::now();
+  served->stop();
+  CHECK(std::chrono::steady_clock::now() - before < 2s);
+  // The client of the listen stream is told it ended.
+  REQUIRE(inbox.await_end().has_value());
 }
