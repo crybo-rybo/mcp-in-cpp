@@ -987,15 +987,19 @@ public:
   /// arguments, as `subscribe<^^f>(updated)`, which is
   /// `subscribe<^^f>({}, updated)`, for a resource that read<^^f>() reads
   /// without them.
+  // The handlers' types are deduced, so that `{}` before a handler is the
+  // arguments, and `{}` after one the options.
   template <std::meta::info Function,
             typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
     requires(
         detail::read_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
             Function))
-  Reply<Subscription> subscribe(ResourceUpdated updated, SubscriptionEnded ended,
+  Reply<Subscription> subscribe(std::convertible_to<ResourceUpdated> auto&& updated,
+                                std::convertible_to<SubscriptionEnded> auto&& ended,
                                 const CallOptions& options = {}) {
-    return subscribe<Function, Binding>({}, std::move(updated), std::move(ended),
-                                        options);
+    return subscribe<Function, Binding>(
+        {}, ResourceUpdated{std::forward<decltype(updated)>(updated)},
+        SubscriptionEnded{std::forward<decltype(ended)>(ended)}, options);
   }
 
   /// Subscribes to the updates of a resource by its declaration without

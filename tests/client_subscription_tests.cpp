@@ -52,6 +52,18 @@ concept watches_note_bare = requires(C& client) {
 };
 static_assert(watches_bare<mcp::Client>);
 static_assert(!watches_note_bare<mcp::Client>);
+// A handler that takes any parameter, beside arguments or options given as
+// `{}`, picks one overload.
+template <typename C>
+concept watches_braced_arguments = requires(C& client) {
+  client.template subscribe<^^watched::feed>({}, [](const auto&) {});
+};
+template <typename C>
+concept watches_braced_options = requires(C& client) {
+  client.template subscribe<^^watched::feed>([](const auto&) {}, {});
+};
+static_assert(watches_braced_arguments<mcp::Client>);
+static_assert(watches_braced_options<mcp::Client>);
 
 namespace aviary {
 
