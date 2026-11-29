@@ -1,3 +1,5 @@
+#include "text.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -165,20 +167,13 @@ std::optional<std::string> match_uri_template(const std::string_view uri_templat
 
 namespace detail {
 
-namespace {
-
-[[nodiscard]] char lowered(const char c) noexcept {
-  return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-}
-
-} // namespace
-
 Completion enumerators_from(const std::span<const std::string_view> names,
                             const std::string_view typed) {
   Completion completion;
   for (const std::string_view name : names) {
     if (name.size() >= typed.size() &&
-        std::ranges::equal(name.substr(0, typed.size()), typed, {}, lowered, lowered)) {
+        std::ranges::equal(name.substr(0, typed.size()), typed, {}, text::lower,
+                           text::lower)) {
       completion.values.emplace_back(name);
     }
   }

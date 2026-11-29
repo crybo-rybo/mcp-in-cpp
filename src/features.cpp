@@ -1,6 +1,7 @@
 #include "features.hpp"
 
 #include "jsonrpc.hpp"
+#include "text.hpp"
 #include "verbatim.hpp"
 
 #include <array>
@@ -103,17 +104,6 @@ template <typename Read>
                                                  const std::string_view needs) {
   return malformed(
       join({what, " ", std::to_string(index), " of the server's list needs ", needs}));
-}
-
-[[nodiscard]] std::optional<LogLevel> level_named(const std::string_view name) {
-  constexpr std::array<std::string_view, 8> names{
-      "debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"};
-  for (std::size_t level = 0; level < names.size(); ++level) {
-    if (names[level] == name) {
-      return static_cast<LogLevel>(level);
-    }
-  }
-  return std::nullopt;
 }
 
 } // namespace
@@ -306,7 +296,7 @@ std::optional<LogMessage> read_log(const std::string_view text,
   const std::optional<std::string_view> level =
       params.kind() == JsonKind::object ? text_of(params, "level") : std::nullopt;
   const std::optional<LogLevel> severity =
-      level.has_value() ? level_named(*level) : std::nullopt;
+      level.has_value() ? text::log_level_named(*level) : std::nullopt;
   const std::optional<std::string_view> data = verbatim::member(text, "data");
   if (!severity.has_value() || !params.find("data").has_value() || !data.has_value()) {
     return std::nullopt;
@@ -385,45 +375,6 @@ struct Part {
         fault(Fault::protocol, "the arguments must make a JSON object"));
   }
   return std::move(*parsed);
-}
-
-// The bytes of base64 text, or nothing when it is not base64.
-[[nodiscard]] std::optional<std::vector<std::byte>> from_base64(std::string_view text) {
-  while (!text.empty() && text.back() == '=') {
-    text.remove_suffix(1);
-  }
-  std::vector<std::byte> bytes;
-  bytes.reserve(text.size() * 3 / 4);
-  std::uint32_t group = 0;
-  int bits = 0;
-  for (const char c : text) {
-    std::uint32_t digit = 0;
-    if (c >= 'A' && c <= 'Z') {
-      digit = static_cast<std::uint32_t>(c - 'A');
-    } else if (c >= 'a' && c <= 'z') {
-      digit = static_cast<std::uint32_t>(c - 'a' + 26);
-    } else if (c >= '0' && c <= '9') {
-      digit = static_cast<std::uint32_t>(c - '0' + 52);
-    } else if (c == '+') {
-      digit = 62;
-    } else if (c == '/') {
-      digit = 63;
-    } else {
-      return std::nullopt;
-    }
-    group = (group << 6U) | digit;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes.push_back(
-          static_cast<std::byte>((group >> static_cast<unsigned>(bits)) & 0xFFU));
-    }
-  }
-  // Six bits left over cannot end base64 text.
-  if (bits >= 6) {
-    return std::nullopt;
-  }
-  return bytes;
 }
 
 [[nodiscard]] std::unexpected<ClientError> mismatch(std::string message) {
@@ -562,7 +513,8 @@ resource_bytes(const std::vector<ResourceContents>& contents) {
   if (!contents.front().blob.has_value()) {
     return mismatch("the resource holds text, not bytes");
   }
-  std::optional<std::vector<std::byte>> bytes = from_base64(*contents.front().blob);
+  std::optional<std::vector<std::byte>> bytes =
+      text::from_base64_whole(*contents.front().blob);
   if (!bytes.has_value()) {
     return mismatch("the resource's blob is not base64");
   }

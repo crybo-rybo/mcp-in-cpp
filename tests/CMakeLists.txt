@@ -38,6 +38,7 @@ add_executable(
   routing_tests.cpp
   stdio_tests.cpp
   subscription_tests.cpp
+  text_tests.cpp
   tool_call_tests.cpp
   tool_info_tests.cpp
   toolbox_tests.cpp

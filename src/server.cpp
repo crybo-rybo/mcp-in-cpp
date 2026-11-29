@@ -1,6 +1,7 @@
 #include "inquiry.hpp"
 #include "jsonrpc.hpp"
 #include "sha256.hpp"
+#include "text.hpp"
 #include "wire.hpp"
 
 #include <algorithm>
@@ -277,17 +278,6 @@ find_resource(const std::span<const BoundResource> resources,
     }
   }
   return nullptr;
-}
-
-[[nodiscard]] std::optional<LogLevel> log_level_named(const std::string_view name) {
-  constexpr std::string_view names[] = {"debug", "info",     "notice", "warning",
-                                        "error", "critical", "alert",  "emergency"};
-  for (std::size_t level = 0; level < std::size(names); ++level) {
-    if (names[level] == name) {
-      return static_cast<LogLevel>(level);
-    }
-  }
-  return std::nullopt;
 }
 
 // What a client is told when a call fails for a reason it cannot act on. The
@@ -1095,7 +1085,8 @@ std::optional<std::string> Connection::dispatch(Request& request,
     }
     request.modern = true;
     if (const std::optional<JsonView> level = meta->find(log_level_key)) {
-      const std::optional<LogLevel> parsed = level->string().and_then(log_level_named);
+      const std::optional<LogLevel> parsed =
+          level->string().and_then(text::log_level_named);
       if (!parsed.has_value()) {
         return request.error(wire::invalid_params,
                              join({"Invalid params: _meta[\"", log_level_key,
@@ -1189,7 +1180,8 @@ std::string Connection::subscribe(const Request& request, const bool subscribing
 std::string Connection::set_log_level(const Request& request) {
   const std::optional<JsonView> level = request.param("level");
   const std::optional<LogLevel> parsed =
-      level.has_value() ? level->string().and_then(log_level_named) : std::nullopt;
+      level.has_value() ? level->string().and_then(text::log_level_named)
+                        : std::nullopt;
   if (!parsed.has_value()) {
     return request.error(
         wire::invalid_params,

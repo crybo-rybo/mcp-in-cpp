@@ -3,6 +3,7 @@
 #include "event_stream.hpp"
 #include "jsonrpc.hpp"
 #include "routing.hpp"
+#include "text.hpp"
 #include "verbatim.hpp"
 
 #include <algorithm>
@@ -39,6 +40,10 @@ namespace {
 using jsonrpc::join;
 using scrydantic::JsonKind;
 using scrydantic::JsonView;
+using text::iequals;
+using text::is_token;
+using text::istarts_with;
+using text::trim;
 
 // The most a response's body, or one event of a stream, may hold.
 constexpr std::size_t most_body = std::size_t{64} << 20U;
@@ -59,42 +64,9 @@ using Clock = std::chrono::steady_clock;
       .fault = kind, .code = 0, .message = std::move(message), .data = std::nullopt};
 }
 
-[[nodiscard]] char lower(const char c) noexcept {
-  return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-}
-
-[[nodiscard]] bool iequals(const std::string_view a,
-                           const std::string_view b) noexcept {
-  return std::ranges::equal(
-      a, b, [](const char x, const char y) { return lower(x) == lower(y); });
-}
-
-[[nodiscard]] bool istarts_with(const std::string_view text,
-                                const std::string_view prefix) noexcept {
-  return text.size() >= prefix.size() && iequals(text.substr(0, prefix.size()), prefix);
-}
-
-[[nodiscard]] std::string_view trim(std::string_view text) noexcept {
-  while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
-    text.remove_prefix(1);
-  }
-  while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
-    text.remove_suffix(1);
-  }
-  return text;
-}
-
 // Whether a header can carry the value without it ending the header early.
 [[nodiscard]] bool header_safe(const std::string_view value) noexcept {
   return value.find_first_of(std::string_view{"\r\n\0", 3}) == std::string_view::npos;
-}
-
-[[nodiscard]] bool is_token(const std::string_view name) noexcept {
-  constexpr std::string_view marks = "!#$%&'*+-.^_`|~";
-  return !name.empty() && std::ranges::all_of(name, [marks](const char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-           marks.find(c) != std::string_view::npos;
-  });
 }
 
 // Whether a session id is one the protocol allows: visible ASCII only.
