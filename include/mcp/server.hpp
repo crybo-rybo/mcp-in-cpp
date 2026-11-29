@@ -552,6 +552,7 @@ public:
                                                   std::stop_token stop = {});
 
 private:
+  friend class Server;
   struct Request;
 
   [[nodiscard]] std::optional<std::string> dispatch(Request& request,
@@ -571,6 +572,13 @@ private:
   void unlisten(Listener& listener) const;
   // Ends every stream.
   void end_listeners() const;
+  // Takes the streams that ended out of listeners_, with listen_mutex_ held,
+  // to be destroyed once no lock is held: destroying one waits for a stop that
+  // is ending it on another thread, and runs its sink's destructor.
+  [[nodiscard]] std::vector<std::unique_ptr<Listener>> take_ended() const;
+  // resource_updated(), which hands the streams that ended to `ended`.
+  void resource_updated(std::string_view uri,
+                        std::vector<std::unique_ptr<Listener>>& ended) const;
   // Serves a method of resources, prompts, or completion, or returns nothing
   // for another method.
   [[nodiscard]] std::optional<std::string> serve_feature(const Request& request,

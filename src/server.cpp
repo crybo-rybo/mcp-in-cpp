@@ -3,6 +3,7 @@
 #include "sha256.hpp"
 #include "wire.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -485,9 +486,13 @@ Server::Server(std::string name, std::string version)
 }
 
 void Server::resource_updated(const std::string_view uri) const {
+  // The streams that ended are destroyed once the lock is released. What that
+  // waits for, the end of a stop that ended one, no longer uses its connection,
+  // which may be gone by then.
+  std::vector<std::unique_ptr<Connection::Listener>> ended;
   const std::scoped_lock lock{registry_->mutex};
   for (const Connection* const connection : registry_->connections) {
-    connection->resource_updated(uri);
+    connection->resource_updated(uri, ended);
   }
 }
 
@@ -543,7 +548,25 @@ void Connection::push_to(Notify sink) {
   push_ = std::move(sink);
 }
 
+std::vector<std::unique_ptr<Connection::Listener>> Connection::take_ended() const {
+  std::vector<std::unique_ptr<Listener>> ended;
+  for (std::unique_ptr<Listener>& listener : listeners_) {
+    if (listener->ended) {
+      ended.push_back(std::move(listener));
+    }
+  }
+  std::erase(listeners_, nullptr);
+  return ended;
+}
+
 void Connection::resource_updated(const std::string_view uri) const {
+  // The streams that ended are destroyed once the lock is released.
+  std::vector<std::unique_ptr<Listener>> ended;
+  resource_updated(uri, ended);
+}
+
+void Connection::resource_updated(const std::string_view uri,
+                                  std::vector<std::unique_ptr<Listener>>& ended) const {
   {
     const std::scoped_lock lock{push_mutex_};
     if (push_ && subscriptions_.contains(std::string{uri})) {
@@ -580,11 +603,9 @@ void Connection::resource_updated(const std::string_view uri) const {
       }
     }
   }
-  // The streams that ended are dropped. A stop that ended one has let go of
-  // the lock by now, so dropping it waits on nothing that needs the lock.
-  std::erase_if(listeners_, [](const std::unique_ptr<Listener>& listener) {
-    return listener->ended;
-  });
+  // The streams that ended are dropped, and destroyed by the caller once no
+  // lock is held.
+  std::ranges::move(take_ended(), std::back_inserter(ended));
 }
 
 void Server::fail(std::string message) {
@@ -1976,12 +1997,14 @@ std::optional<std::string> Connection::listen(const Request& request,
   Listener* const opened = listener.get();
   listener->on_stop.emplace(
       request.stop, std::function<void()>{[this, opened] { unlisten(*opened); }});
+  // The streams that ended are destroyed once the lock is released, and so is
+  // this one if it does not open.
+  std::vector<std::unique_ptr<Listener>> ended;
   const std::scoped_lock lock{listen_mutex_};
   if (opened->ended || gone_.stop_requested()) {
     return std::nullopt;
   }
-  std::erase_if(listeners_,
-                [](const std::unique_ptr<Listener>& open) { return open->ended; });
+  ended = take_ended();
   if (listeners_.size() >= most_listeners) {
     return request.error(wire::internal_error,
                          "Internal error: at most 1024 subscriptions are open at once");

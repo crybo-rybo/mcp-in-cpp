@@ -346,6 +346,46 @@ TEST_CASE("a sink that throws keeps the update from no other subscription") {
         std::vector<std::string>{"a subscription's update failed: the pipe broke"});
 }
 
+TEST_CASE("a subscription's sink is destroyed with no lock held") {
+  std::vector<std::string> log;
+  const mcp::Server server = news_server(log);
+  mcp::Connection connection{server};
+
+  // What the sink holds announces another update, and opens another stream,
+  // as it is destroyed. Both need the locks that sending to the sink takes.
+  struct Held {
+    const mcp::Server* server;
+    mcp::Connection* connection;
+    bool* destroyed;
+    ~Held() {
+      server->resource_updated("news://day/monday");
+      (void)connection->handle(listen("2", "{}"), [](std::string_view) {});
+      *destroyed = true;
+    }
+  };
+  bool destroyed = false;
+  std::stop_source cancel;
+  {
+    auto held = std::make_shared<Held>(&server, &connection, &destroyed);
+    // The stream is stopped from within its own sink, so the connection holds
+    // the sink until it drops the stream.
+    const mcp::Notify sink = [held, &cancel](const std::string_view message) {
+      if (message.find("resources/updated") != std::string_view::npos) {
+        cancel.request_stop();
+      }
+    };
+    REQUIRE_FALSE(
+        connection
+            .handle(listen("1", R"({"resourceSubscriptions":["news://today"]})"), sink,
+                    cancel.get_token())
+            .has_value());
+  }
+  REQUIRE_FALSE(destroyed);
+  server.resource_updated("news://today");
+  CHECK(destroyed);
+  CHECK(log.empty());
+}
+
 TEST_CASE("a subscription's filter must be well formed") {
   std::vector<std::string> log;
   const mcp::Server server = news_server(log);
