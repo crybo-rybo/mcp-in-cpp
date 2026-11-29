@@ -3,6 +3,7 @@
 /// for each, and the handler that reads or renders it.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -580,9 +581,44 @@ template <typename Type> struct unwrapped<std::optional<Type>> {
   using type = Type;
 };
 
-// Why the mcp::completes of the field at `Index` of `Arguments` cannot be used
-// on an `Object`, or empty when it can.
-template <typename Arguments, std::size_t Index, typename Object>
+// What a request completes of a function: every argument of a prompt, or the
+// variables of a resource's URI template.
+enum class completing : std::uint8_t { prompt, resource };
+
+// Whether a request can complete the field at `Index` of `Arguments`, the
+// argument object of `Function`: a prompt's argument, or a variable of a
+// resource's URI template, which a defaulted parameter need not be.
+template <std::meta::info Function, completing Kind, typename Arguments,
+          std::size_t Index>
+consteval bool is_completed() {
+  if constexpr (Kind == completing::prompt) {
+    return true;
+  } else {
+    const resource annotation = annotation_of<resource>(Function);
+    const template_variables variables = variables_of(annotation.uri.view());
+    return std::ranges::find(variables.names,
+                             scrydantic::fields_v<Arguments>[Index].key) !=
+           variables.names.end();
+  }
+}
+
+// Whether the server fills a parameter, so that a client never names it: the
+// object of an explicit object parameter, the call's context, or what the
+// context supplies, such as a std::stop_token.
+consteval bool is_supplied(const std::meta::info parameter) {
+  const std::meta::info type =
+      std::meta::dealias(std::meta::remove_cvref(std::meta::type_of(parameter)));
+  const std::meta::info context = ^^Context;
+  // Parenthesized so clang-format, which does not know `^^`, lays it out.
+  return std::meta::is_explicit_object_parameter(parameter) || type == context ||
+         std::meta::is_complete_type(
+             std::meta::substitute((^^scrydantic::supplier), {type, context}));
+}
+
+// Why the mcp::completes of the field at `Index` of `Arguments`, the argument
+// object of `Function`, cannot be used on an `Object`, or empty when it can.
+template <std::meta::info Function, completing Kind, typename Arguments,
+          std::size_t Index, typename Object>
 consteval std::string field_completion_problem() {
   constexpr std::meta::info member = scrydantic::field_members_v<Arguments>[Index];
   constexpr std::size_t count = completes_of(member).size();
@@ -590,6 +626,9 @@ consteval std::string field_completion_problem() {
     return {};
   } else if constexpr (count > 1) {
     return "carries mcp::completes more than once";
+  } else if constexpr (!is_completed<Function, Kind, Arguments, Index>()) {
+    return "is not a variable of the URI template, and mcp::completes completes "
+           "only a resource template's variables";
   } else {
     using Note = typename[:std::meta::type_of(completes_of(member)[0]):];
     constexpr std::string_view reason =
@@ -601,18 +640,31 @@ consteval std::string field_completion_problem() {
 // Why the mcp::completes on the parameters of `Function`, whose argument object
 // is `Arguments`, cannot be used on an `Object`, as a message that names the
 // function and the parameter; empty when they can.
-template <std::meta::info Function, typename Arguments, typename Object>
+template <std::meta::info Function, completing Kind, typename Arguments,
+          typename Object>
 consteval std::string_view completion_diagnostic() {
+  const std::string function{std::meta::display_string_of(Function)};
+  for (const std::meta::info parameter : std::meta::parameters_of(Function)) {
+    if (is_supplied(parameter) && !completes_of(parameter).empty()) {
+      const std::string named =
+          std::meta::has_identifier(parameter)
+              ? "the parameter " + owned_text(std::meta::identifier_of(parameter))
+              : std::string{"a parameter"};
+      return static_text_of("mcp::Server::add(): " + named + " of " + function +
+                            " is supplied by the server, and mcp::completes "
+                            "completes only what a client gives");
+    }
+  }
   std::string text;
   [&]<std::size_t... Index>(std::index_sequence<Index...> /*unused*/) {
     (
         [&] {
           const std::string reason =
-              field_completion_problem<Arguments, Index, Object>();
+              field_completion_problem<Function, Kind, Arguments, Index, Object>();
           if (text.empty() && !reason.empty()) {
             text = "mcp::Server::add(): the parameter " +
                    owned_text(scrydantic::fields_v<Arguments>[Index].key) + " of " +
-                   std::string{std::meta::display_string_of(Function)} + " " + reason;
+                   function + " " + reason;
           }
         }(),
         ...);
@@ -625,16 +677,20 @@ consteval std::string_view completion_diagnostic() {
 [[nodiscard]] Completion enumerators_from(std::span<const std::string_view> names,
                                           std::string_view typed);
 
-// Adds the provider of the field at `Index` of `Arguments`, if it has one: its
+// Adds the provider of the field at `Index` of `Arguments`, the argument object
+// of `Function`, if a request can complete it and it has one: its
 // mcp::completes, called on `object` for a member function, or else the
 // enumerators of a scoped enum.
-template <typename Arguments, std::size_t Index, typename Object>
+template <std::meta::info Function, completing Kind, typename Arguments,
+          std::size_t Index, typename Object>
 void add_completion(CompletionProviders& providers,
                     const std::shared_ptr<Object>& object) {
   constexpr std::meta::info member = scrydantic::field_members_v<Arguments>[Index];
   using Value = typename unwrapped<typename[:std::meta::type_of(member):]>::type;
   std::string key{scrydantic::fields_v<Arguments>[Index].key};
-  if constexpr (completes_of(member).size() == 1) {
+  if constexpr (!is_completed<Function, Kind, Arguments, Index>()) {
+    return;
+  } else if constexpr (completes_of(member).size() == 1) {
     constexpr std::meta::info note = completes_of(member)[0];
     using Note = typename[:std::meta::type_of(note):];
     static constexpr Note annotation = std::meta::extract<Note>(note);
@@ -659,13 +715,14 @@ void add_completion(CompletionProviders& providers,
   }
 }
 
-// The providers of the fields of `Arguments`, by key, once
-// completion_diagnostic() has admitted them.
-template <typename Arguments, typename Object>
+// The providers of the fields of `Arguments`, the argument object of
+// `Function`, by key, once completion_diagnostic() has admitted them.
+template <std::meta::info Function, completing Kind, typename Arguments,
+          typename Object>
 CompletionProviders completions_of(const std::shared_ptr<Object>& object) {
   CompletionProviders providers;
   [&]<std::size_t... Index>(std::index_sequence<Index...> /*unused*/) {
-    (add_completion<Arguments, Index, Object>(providers, object), ...);
+    (add_completion<Function, Kind, Arguments, Index, Object>(providers, object), ...);
   }(std::make_index_sequence<scrydantic::fields_v<Arguments>.size()>{});
   return providers;
 }
@@ -681,12 +738,13 @@ BoundResource bind_resource(std::shared_ptr<Object> object = {}) {
   static_assert(resource_problem<Arguments>(annotation.uri.view()).empty(),
                 std::string_view{resource_problem<Arguments>(annotation.uri.view())});
   constexpr std::string_view completion =
-      completion_diagnostic<Function, Arguments, Object>();
+      completion_diagnostic<Function, completing::resource, Arguments, Object>();
   static_assert(completion.empty(), completion);
   if constexpr (!member.empty() || !completion.empty()) {
     return {};
   } else {
-    CompletionProviders completions = completions_of<Arguments>(object);
+    CompletionProviders completions =
+        completions_of<Function, completing::resource, Arguments>(object);
     return {
         .uri = std::string{annotation.uri.view()},
         .is_template = is_uri_template(annotation.uri.view()),
@@ -742,12 +800,13 @@ BoundPrompt bind_prompt(std::shared_ptr<Object> object = {}) {
   static_assert(member.empty(), member);
   using Arguments = scrydantic::arguments_t<Function, Context, Binding>;
   constexpr std::string_view completion =
-      completion_diagnostic<Function, Arguments, Object>();
+      completion_diagnostic<Function, completing::prompt, Arguments, Object>();
   static_assert(completion.empty(), completion);
   if constexpr (!member.empty() || !completion.empty()) {
     return {};
   } else {
-    CompletionProviders completions = completions_of<Arguments>(object);
+    CompletionProviders completions =
+        completions_of<Function, completing::prompt, Arguments>(object);
     BoundPrompt bound{
         .name = std::string{name_or(annotation.name.view(), Function)},
         .title = std::string{annotation.title.view()},

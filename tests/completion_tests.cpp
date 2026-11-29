@@ -15,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -124,6 +125,24 @@ inline std::vector<std::string> thrown(const std::string_view /*typed*/) {
 
 } // namespace trip
 
+// Resources with a scoped-enum parameter that is not a URI variable, which no
+// completion names.
+namespace app {
+
+enum class Mode : std::uint8_t { brief, full };
+
+[[= mcp::resource{.uri = "app://status"}]] inline std::string
+    status(const Mode mode = Mode::brief) {
+  return mode == Mode::brief ? "up" : "up since dawn";
+}
+
+[[= mcp::resource{.uri = "app://log/{day}"}]] inline std::string
+    log(std::string day, const Mode mode = Mode::full) {
+  return day + (mode == Mode::brief ? "" : ": all quiet");
+}
+
+} // namespace app
+
 namespace stock {
 
 // A toolbox whose provider reads the cities its tool remembers.
@@ -200,6 +219,31 @@ inline int returns_int(std::string_view /*unused*/) { return 0; }
   return city;
 }
 
+// A defaulted parameter that the URI template does not name is never
+// completed.
+[[= mcp::resource{.uri = "wrong://fixed"}]] inline std::string
+    fixed([[= mcp::completes{trip::city_names}]] std::string city = "Oslo") {
+  return city;
+}
+
+[[= mcp::resource{.uri = "wrong://{day}"}]] inline std::string
+    day(std::string day, [[= mcp::completes{trip::city_names}]] std::string city = "") {
+  return day + city;
+}
+
+// What the server supplies is never completed.
+[[= mcp::prompt{"Completes the context"}]] inline std::string
+    context([[= mcp::completes{trip::city_names}]] const mcp::Context& /*unused*/,
+            std::string city) {
+  return city;
+}
+
+[[= mcp::resource{.uri = "wrong://{city}/stop"}]] inline std::string
+    stop(std::string city,
+         [[= mcp::completes{trip::city_names}]] std::stop_token token) {
+  return token.stop_requested() ? "" : city;
+}
+
 } // namespace wrong
 
 using CityPointer = std::vector<std::string> (*)(std::string_view);
@@ -230,10 +274,15 @@ static_assert(mcp::detail::provider_problem<decltype(&stock::Atlas::recent),
                                             const stock::Atlas>() ==
               "is not a const member function, and the toolbox is const");
 
-template <std::meta::info Function> consteval std::string_view diagnostic_of() {
+template <std::meta::info Function,
+          mcp::detail::completing Kind = mcp::detail::completing::prompt,
+          typename Object = void>
+consteval std::string_view diagnostic_of() {
   return mcp::detail::completion_diagnostic<
-      Function, scrydantic::arguments_t<Function, mcp::Context>, void>();
+      Function, Kind, scrydantic::arguments_t<Function, mcp::Context>, Object>();
 }
+
+constexpr mcp::detail::completing resource = mcp::detail::completing::resource;
 
 static_assert(diagnostic_of<^^trip::plan>().empty());
 static_assert(diagnostic_of<^^wrong::argument>() ==
@@ -255,6 +304,29 @@ static_assert(diagnostic_of<^^wrong::member>() ==
               "wrong::member(std::string) has a "
               "provider that is a member function; add a std::shared_ptr of its "
               "class to the server as a toolbox");
+static_assert(diagnostic_of<^^trip::forecast, resource>().empty());
+static_assert(diagnostic_of<^^app::status, resource>().empty());
+static_assert(diagnostic_of<^^app::log, resource>().empty());
+static_assert(diagnostic_of<^^wrong::fixed, resource>() ==
+              "mcp::Server::add(): the parameter city of std::string "
+              "wrong::fixed(std::string) is not a variable of the URI template, and "
+              "mcp::completes completes only a resource template's variables");
+static_assert(diagnostic_of<^^wrong::day, resource>() ==
+              "mcp::Server::add(): the parameter city of std::string "
+              "wrong::day(std::string, std::string) is not a variable of the URI "
+              "template, and mcp::completes completes only a resource template's "
+              "variables");
+static_assert(diagnostic_of<^^wrong::context>() ==
+              "mcp::Server::add(): a parameter of std::string "
+              "wrong::context(const mcp::Context&, std::string) is supplied by the "
+              "server, and mcp::completes completes only what a client gives");
+static_assert(diagnostic_of<^^wrong::stop, resource>() ==
+              "mcp::Server::add(): the parameter token of std::string "
+              "wrong::stop(std::string, std::stop_token) is supplied by the server, "
+              "and mcp::completes completes only what a client gives");
+static_assert(diagnostic_of<^^stock::Atlas::visit, mcp::detail::completing::prompt,
+                            const stock::Atlas>()
+                  .empty());
 static_assert(mcp::detail::tool_completes_diagnostic(^^trip).empty());
 static_assert(mcp::detail::tool_completes_diagnostic(^^stock::Atlas).empty());
 static_assert(mcp::detail::tool_completes_diagnostic(^^wrong::tool) ==
@@ -420,6 +492,30 @@ TEST_CASE("a resource template's variables are completed") {
                    R"("argument":{"name":"season","value":"au"},)"
                    R"("context":{"arguments":{"city":"Oslo"}})")) ==
         completed("2", R"({"hasMore":false,"total":1,"values":["autumn"]})"));
+}
+
+TEST_CASE("a resource's enum parameter that is not a URI variable is not completed") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^app>();
+  REQUIRE(server.status());
+  mcp::Connection connection{server};
+
+  // A defaulted parameter of a fixed URI, or of a template that does not name
+  // it, is not given its enumerators.
+  CHECK(
+      connection.handle(modern("1", "completion/complete",
+                               R"("ref":{"type":"ref/resource","uri":"app://status"},)"
+                               R"("argument":{"name":"mode","value":"b"})")) ==
+      completed("1", R"({"hasMore":false,"total":0,"values":[]})"));
+  CHECK(connection.handle(
+            modern("2", "completion/complete",
+                   R"("ref":{"type":"ref/resource","uri":"app://log/{day}"},)"
+                   R"("argument":{"name":"mode","value":"f"})")) ==
+        completed("2", R"({"hasMore":false,"total":0,"values":[]})"));
+  mcp::Reply<mcp::Client> client = mcp::connect(server);
+  REQUIRE(client.has_value());
+  CHECK(client->read<std::string>("app://status") == "up");
+  CHECK(client->read<std::string>("app://log/monday") == "monday: all quiet");
 }
 
 TEST_CASE("a completion sends 100 values at most") {
