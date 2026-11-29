@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.30)
 
 project(
   mcp-in-cpp
-  VERSION 0.2.0
+  VERSION 0.3.0
   DESCRIPTION "A reflection-first MCP server and client library for C++26"
   LANGUAGES CXX
 )
