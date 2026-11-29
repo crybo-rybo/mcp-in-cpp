@@ -5,6 +5,7 @@
 #include "http_channel.hpp"
 #include "support.hpp"
 
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
@@ -20,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <scrydantic/scrydantic.hpp>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -420,6 +422,50 @@ TEST_CASE("resuming a stream gives up after attempts that bring nothing") {
         "the server ended the stream before it answered, and 3 attempts in a row to "
         "resume it brought nothing");
   CHECK(count(http, resumes) == 3);
+}
+
+TEST_CASE("a bearer token that cannot be sent to resume a stream fails the call") {
+  const std::string why = GENERATE(as<std::string>{}, "throws", "line break");
+  fake::Http http;
+  // The token is fine until the server has ended the call's stream.
+  std::atomic<bool> ended{false};
+  http.answer(legacy_with(
+      [](const Request&, Exchange& exchange) {
+        exchange.start(405);
+        return mcp::Reply<void>{};
+      },
+      [&ended](const Request&, Exchange& exchange) {
+        exchange.events();
+        exchange.write("id: e1\ndata: \n\n");
+        ended = true;
+        return mcp::Reply<void>{};
+      }));
+  mcp::HttpConnectOptions options;
+  options.bearer = [&]() -> std::string {
+    if (!ended) {
+      return "t1";
+    }
+    if (why == "throws") {
+      throw std::runtime_error{"no token"};
+    }
+    return "t2\r\nX-Evil: 1";
+  };
+  mcp::Reply<mcp::Client> client = mcp::Client::open(
+      mcp::http_channel(std::string{fake::url}, http, std::move(options), quick),
+      fake::options(mcp::Era::legacy));
+  REQUIRE(client.has_value());
+  const mcp::Reply<mcp::ToolResult> result = client->call_tool("slow");
+  REQUIRE_FALSE(result.has_value());
+  // The error is the token's, and no attempt is made without it.
+  if (why == "throws") {
+    CHECK(result.error().fault == mcp::Fault::unauthorized);
+    CHECK(result.error().message == "the bearer token function threw");
+  } else {
+    CHECK(result.error().fault == mcp::Fault::protocol);
+    CHECK(result.error().message ==
+          "the bearer token has a line break, so it cannot be sent in a header");
+  }
+  CHECK(count(http, resumes) == 0);
 }
 
 TEST_CASE("a server that will not resume a stream fails the call") {

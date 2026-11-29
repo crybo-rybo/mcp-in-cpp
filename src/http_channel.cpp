@@ -285,9 +285,10 @@ private:
   void release(const Exchange& exchange);
   // Reads the session's own stream for as long as the channel is open.
   void listen(Exchange& exchange);
-  // Sends the GET that resumes a stream after its last event.
-  Reply<void> resume(const Exchange& exchange, Receiver& receiver,
-                     std::stop_token stop);
+  // The headers of the GET that resumes a stream after the event `last_id`,
+  // all but the program's own.
+  std::vector<HttpHeader> resume_headers(const Exchange& exchange,
+                                         const std::string& last_id);
   // Waits `delay`, or less when `stop` comes first. Returns whether it waited
   // all of it.
   bool pause(std::chrono::milliseconds delay, std::stop_token stop);
@@ -560,7 +561,15 @@ void HttpChannel::run(Exchange& exchange) {
       return;
     }
     receiver.reconnect();
-    sent = resume(exchange, receiver, stop);
+    std::vector<HttpHeader> headers = resume_headers(exchange, receiver.last_id());
+    if (Reply<void> own = add_own(headers); !own) {
+      // No GET can be sent, so trying again would bring nothing.
+      sent = std::move(own);
+      break;
+    }
+    sent = http_->send(
+        HttpClientRequest{.method = "GET", .url = url_, .headers = headers, .body = {}},
+        receiver, stop);
     if (receiver.status == 0 || receiver.status >= 500) {
       // The server could not be reached, or failed: it is tried again.
       ++failures;
@@ -639,8 +648,8 @@ void HttpChannel::listen(Exchange& exchange) {
   }
 }
 
-Reply<void> HttpChannel::resume(const Exchange& exchange, Receiver& receiver,
-                                const std::stop_token stop) {
+std::vector<HttpHeader> HttpChannel::resume_headers(const Exchange& exchange,
+                                                    const std::string& last_id) {
   std::vector<HttpHeader> headers{{.name = "Accept", .value = "text/event-stream"}};
   if (!exchange.version.empty()) {
     headers.push_back({.name = "MCP-Protocol-Version", .value = exchange.version});
@@ -651,13 +660,8 @@ Reply<void> HttpChannel::resume(const Exchange& exchange, Receiver& receiver,
       headers.push_back({.name = "Mcp-Session-Id", .value = session_});
     }
   }
-  headers.push_back({.name = "Last-Event-ID", .value = receiver.last_id()});
-  if (Reply<void> own = add_own(headers); !own) {
-    return own;
-  }
-  return http_->send(
-      HttpClientRequest{.method = "GET", .url = url_, .headers = headers, .body = {}},
-      receiver, stop);
+  headers.push_back({.name = "Last-Event-ID", .value = last_id});
+  return headers;
 }
 
 bool HttpChannel::pause(const std::chrono::milliseconds delay,
