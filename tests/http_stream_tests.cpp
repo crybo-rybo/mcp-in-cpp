@@ -554,6 +554,24 @@ TEST_CASE("the session's stream gives up after attempts that bring nothing") {
   CHECK(client->ping().has_value());
 }
 
+TEST_CASE("a server's retry of zero does not make the client ask again at once") {
+  // A server that ends the session's stream at once, with no event, is
+  // polled again, but no sooner than a tenth of a second after.
+  fake::Http http;
+  http.answer(legacy_with([](const Request&, Exchange& exchange) {
+    exchange.events();
+    exchange.write("retry: 0\n\n");
+    return mcp::Reply<void>{};
+  }));
+  mcp::Reply<mcp::Client> client = open(http, fake::options(mcp::Era::legacy), quick);
+  REQUIRE(client.has_value());
+  REQUIRE(eventually([&http] { return count(http, is_get) >= 2; }));
+  const std::size_t before = count(http, is_get);
+  std::this_thread::sleep_for(300ms);
+  CHECK(count(http, is_get) - before <= 4);
+  CHECK(client->ping().has_value());
+}
+
 TEST_CASE("a GET that the server has nowhere to send is not asked again") {
   // A server without a GET at its endpoint may answer 404, or 400, and a 404
   // to a GET does not end the session.

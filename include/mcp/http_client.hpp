@@ -124,10 +124,11 @@ struct HttpConnectOptions {
 /// It answers what the server asks there and on the stream of a request, and
 /// hands notifications to its handlers wherever they come. A stream that ends
 /// before it should, after an event with an id, is resumed with a GET that
-/// names that id in `Last-Event-ID`, once the server's `retry` time has passed;
-/// a request's stream that three attempts in a row cannot resume fails its call
-/// with Fault::transport. A session that the server no longer knows (HTTP 404)
-/// ends the client: every call then fails with Fault::transport.
+/// names that id in `Last-Event-ID`, once the server's `retry` time, or a
+/// tenth of a second if it is shorter, has passed; a request's stream that
+/// three attempts in a row cannot resume fails its call with Fault::transport.
+/// A session that the server no longer knows (HTTP 404) ends the client: every
+/// call then fails with Fault::transport.
 ///
 /// A 4xx whose body is the request's JSON-RPC response gives that response,
 /// such as an error that names the versions a server supports. Any other

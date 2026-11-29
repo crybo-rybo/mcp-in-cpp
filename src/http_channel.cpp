@@ -48,6 +48,9 @@ constexpr std::size_t most_in_flight = 256;
 constexpr std::chrono::seconds ending_patience{5};
 // How much of an error's body a fault's message quotes.
 constexpr std::size_t most_quoted = 200;
+// The least a server's `retry` makes a reconnection wait, so that a server
+// that keeps ending its stream at once is not asked again without a pause.
+constexpr std::chrono::milliseconds least_retry{100};
 
 using Clock = std::chrono::steady_clock;
 
@@ -198,10 +201,12 @@ public:
   }
   // The id of the last event, which a GET resumes the stream after.
   [[nodiscard]] const std::string& last_id() const { return events_.last_id(); }
-  // How long to wait before reconnecting: the server's `retry`, or `otherwise`.
+  // How long to wait before reconnecting: the server's `retry`, at least
+  // least_retry, or `otherwise`.
   [[nodiscard]] std::chrono::milliseconds
   delay(const std::chrono::milliseconds otherwise) const {
-    return events_.retry().value_or(otherwise);
+    const std::optional<std::chrono::milliseconds> retry = events_.retry();
+    return retry.has_value() ? std::max(*retry, least_retry) : otherwise;
   }
 
   int status{};
