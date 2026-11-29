@@ -936,7 +936,8 @@ public:
   /// Subscribes to the updates of several resources at once, as one
   /// subscription: one `subscriptions/listen` request under 2026-07-28, and a
   /// `resources/subscribe` for each URI in a handshake session. It fails as a
-  /// whole when the server will not watch one of them, and watches none.
+  /// whole when the server will not watch one of them, and watches none. The
+  /// options' time limit is that of the whole call, not of each URI.
   /// @param uris The resources' URIs, such as a `std::vector<std::string>`.
   Reply<Subscription> subscribe(std::span<const std::string> uris,
                                 ResourceUpdated updated, SubscriptionEnded ended,

@@ -27,6 +27,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -714,6 +715,40 @@ TEST_CASE("a handshake cancellation waits for resources/unsubscribe a few second
   CHECK(returned);
   CHECK(waited >= 4s);
   CHECK(sent_of(*script, "resources/unsubscribe") == 1);
+}
+
+TEST_CASE("subscribing to several URIs in a handshake session has one time limit") {
+  scripted::Opened opened = open_in(mcp::Era::legacy);
+  REQUIRE(opened.client.has_value());
+  scripted::Script& script = *opened.script;
+  std::mutex mutex;
+  std::vector<std::thread> answering;
+  script.respond = [&](scripted::Script& server, const scripted::Sent& sent) {
+    if (sent.method != "resources/subscribe") {
+      agreeing(server, sent);
+      return;
+    }
+    // Each URI takes the server 150 ms.
+    const std::scoped_lock lock{mutex};
+    answering.emplace_back([&server, id = sent.id] {
+      std::this_thread::sleep_for(150ms);
+      server.deliver(support::result(id, "{}"));
+    });
+  };
+  Inbox inbox;
+  const std::vector<std::string> uris{"zoo://feed", "zoo://gate", "zoo://pond"};
+  const mcp::Reply<mcp::Subscription> late =
+      opened.client->subscribe(uris, inbox.updated(), {.timeout = 400ms});
+  {
+    const std::scoped_lock lock{mutex};
+    for (std::thread& each : answering) {
+      each.join();
+    }
+  }
+  REQUIRE_FALSE(late.has_value());
+  CHECK(late.error().fault == mcp::Fault::timeout);
+  // What it subscribed to before it ran out of time is unsubscribed.
+  CHECK(sent_of(script, "resources/unsubscribe") == 2);
 }
 
 TEST_CASE("destroying a handle ends its subscription, and destroying the client ends "

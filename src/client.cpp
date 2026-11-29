@@ -2645,6 +2645,9 @@ Reply<std::shared_ptr<detail::Watch>>
 Client::State::watch_legacy(const std::shared_ptr<detail::Watch>& watch,
                             const CallOptions& call) {
   std::optional<ClientError> failure;
+  // The time limit is that of the whole call, however many URIs it takes.
+  const std::chrono::milliseconds limit = limit_of(call);
+  const Clock::time_point deadline = Clock::now() + limit;
   {
     const std::scoped_lock lock{watched_mutex_};
     for (const std::string& uri : watch->uris) {
@@ -2652,9 +2655,18 @@ Client::State::watch_legacy(const std::shared_ptr<detail::Watch>& watch,
       if (const auto found = watched_.find(uri); found != watched_.end()) {
         ++found->second;
       } else {
+        CallOptions each = call;
+        if (limit.count() > 0) {
+          each.timeout =
+              std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+          if (each.timeout->count() <= 0) {
+            failure = fault(Fault::timeout, "resources/subscribe timed out");
+            break;
+          }
+        }
         Reply<Response> subscribed =
             request("resources/subscribe",
-                    wire::SubscribeParams{.meta = std::nullopt, .uri = uri}, {}, call);
+                    wire::SubscribeParams{.meta = std::nullopt, .uri = uri}, {}, each);
         if (!subscribed) {
           failure = std::move(subscribed).error();
           break;
