@@ -191,7 +191,7 @@ public:
       return;
     }
     open_stream();
-    send(join({"event: message\r\ndata: ", message, "\r\n\r\n"}));
+    send_event(message);
   }
 
   // Sends a comment on an open stream, which a client ignores.
@@ -213,7 +213,7 @@ public:
       return;
     }
     if (started_) {
-      send(join({"event: message\r\ndata: ", message, "\r\n\r\n"}));
+      send_event(message);
       return;
     }
     headers.push_back(json_type);
@@ -239,6 +239,13 @@ private:
         HttpHeader{.name = "X-Accel-Buffering", .value = "no"},
     };
     out_->start(200, headers);
+  }
+
+  // An event's data ends at a line break, so the message goes on one line.
+  void send_event(const std::string_view message) {
+    std::string spare;
+    send(
+        join({"event: message\r\ndata: ", text::one_line(message, spare), "\r\n\r\n"}));
   }
 
   void send(const std::string_view data) {

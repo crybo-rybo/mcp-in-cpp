@@ -1,6 +1,6 @@
 // Small pieces of text handling that more than one part of the library needs:
-// ASCII case, HTTP tokens and whitespace, base64 and log level names. They
-// live here once so that the copies cannot drift apart.
+// ASCII case, HTTP tokens and whitespace, base64, log level names and messages
+// on one line. They live here once so that the copies cannot drift apart.
 #pragma once
 
 #include <algorithm>
@@ -148,6 +148,21 @@ log_level_named(const std::string_view name) {
     }
   }
   return std::nullopt;
+}
+
+// A message on one line, as a transport that ends each message with a line
+// break writes it. In valid JSON a raw line break can only be white space
+// between tokens, so each one becomes a space and no value changes. Returns
+// `message` itself when it has none, and otherwise its copy in `spare`.
+[[nodiscard]] inline std::string_view one_line(const std::string_view message,
+                                               std::string& spare) {
+  if (message.find_first_of("\r\n") == std::string_view::npos) {
+    return message;
+  }
+  spare.assign(message);
+  std::ranges::replace_if(
+      spare, [](const char c) { return c == '\r' || c == '\n'; }, ' ');
+  return spare;
 }
 
 } // namespace mcp::text

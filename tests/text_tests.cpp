@@ -20,6 +20,7 @@ using mcp::text::is_token;
 using mcp::text::istarts_with;
 using mcp::text::log_level_named;
 using mcp::text::lower;
+using mcp::text::one_line;
 using mcp::text::trim;
 
 namespace {
@@ -179,4 +180,15 @@ TEST_CASE("a log level is named as the protocol spells it") {
   CHECK(log_level_named("warn") == std::nullopt);
   CHECK(log_level_named("debug ") == std::nullopt);
   CHECK(log_level_named("") == std::nullopt);
+}
+
+TEST_CASE("one_line puts a message on one line and changes none of its values") {
+  std::string spare;
+  // A message on one line already is the message itself, and not a copy.
+  const std::string_view flat = R"({"a":"b\nc"})";
+  CHECK(one_line(flat, spare).data() == flat.data());
+  CHECK(spare.empty());
+  // Each raw CR and LF becomes a space, and the escapes in a string stay.
+  CHECK(one_line("{\r\n  \"a\": \"b\\nc\",\r  \"d\": [1,\n2]\n}", spare) ==
+        R"({    "a": "b\nc",   "d": [1, 2] })");
 }
