@@ -2569,6 +2569,21 @@ Client::State::subscribe(const std::span<const std::string> uris,
   watch->updated = std::move(updated);
   watch->ended = std::move(ended);
   watch->hub = hub;
+  if (!watch->modern) {
+    // A stream that was lost is tried again, when the channel can, before
+    // resources/subscribe goes; this subscription ends if it fails again.
+    std::optional<ClientError> lost;
+    {
+      const std::scoped_lock lock{hub->mutex};
+      lost = std::exchange(hub->unheard, std::nullopt);
+    }
+    if (lost.has_value() && !channel->listen_again()) {
+      const std::scoped_lock lock{hub->mutex};
+      if (!hub->unheard.has_value()) {
+        hub->unheard = std::move(lost);
+      }
+    }
+  }
   {
     const std::scoped_lock lock{hub->mutex};
     if (hub->stopping) {

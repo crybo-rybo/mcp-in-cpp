@@ -268,6 +268,7 @@ public:
 
   Reply<void> send(const Outgoing& message) override;
   bool abandon(std::string_view id) override;
+  bool listen_again() override;
   void close() override;
 
   // A status has come for this exchange, so the messages after it may go.
@@ -287,6 +288,9 @@ public:
 
   // The session is gone: the server answered 404 to a request in it.
   void lost_session();
+  // The session's own stream is gone, for `why`. A later listen_again() opens
+  // it again when `again` says it may.
+  void lose_stream(ClientError why, bool again);
 
 private:
   struct Running {
@@ -341,6 +345,10 @@ private:
   // how long the messages after it wait for that once it is sent.
   std::optional<std::uint64_t> listening_;
   Clock::time_point listen_deadline_{Clock::time_point::max()};
+  // Where the session's own stream is: not asked for, listened on, lost so
+  // that it may be tried again, or not offered.
+  enum class Own : std::uint8_t { none, listening, lost, refused };
+  Own own_{Own::none};
   std::list<Running> running_;
   std::vector<std::list<Running>::iterator> ended_;
 };
@@ -372,12 +380,14 @@ void Receiver::start(const int code, const std::span<const HttpHeader> headers) 
       // The server had a stream to offer, so it is the session that is gone.
       channel_->lost_session();
     } else if (code == 401) {
-      incoming_->stream_lost(unauthorized(challenge));
+      channel_->lose_stream(unauthorized(challenge), true);
     } else {
-      incoming_->stream_lost(
+      // A server that had a stream may have one again.
+      channel_->lose_stream(
           fault(Fault::transport, join({"the server offers no stream of its own: it "
                                         "answered the session's GET with HTTP ",
-                                        std::to_string(code)})));
+                                        std::to_string(code)})),
+          streamed);
     }
   }
   channel_->heard(*exchange_);
@@ -503,7 +513,9 @@ Reply<void> HttpChannel::send(const Outgoing& message) {
     // sends on the stream is not sent before the stream is there.
     if (Reply<void> started = launch(std::move(listener)); !started) {
       lock.unlock();
-      incoming_->stream_lost(std::move(started).error());
+      lose_stream(std::move(started).error(), true);
+    } else {
+      own_ = Own::listening;
     }
   }
   return {};
@@ -668,7 +680,7 @@ void HttpChannel::listen(Exchange& exchange) {
     }
     if (Reply<void> own = add_own(headers); !own) {
       heard(exchange);
-      incoming_->stream_lost(std::move(own).error());
+      lose_stream(std::move(own).error(), true);
       return;
     }
     if (!first) {
@@ -683,11 +695,12 @@ void HttpChannel::listen(Exchange& exchange) {
       return;
     }
     if (receiver.overflowed) {
-      incoming_->stream_lost(
+      lose_stream(
           fault(Fault::protocol, join({"an event of the session's stream is larger "
                                        "than ",
                                        std::to_string(most_body >> 20U),
-                                       " MiB, or the stream does not read as one"})));
+                                       " MiB, or the stream does not read as one"})),
+          true);
       return;
     }
     if (status == 0 || status >= 500 || (receiver.stream && !sent)) {
@@ -706,10 +719,11 @@ void HttpChannel::listen(Exchange& exchange) {
       return;
     }
     if (failures >= resumption_.attempts) {
-      incoming_->stream_lost(fault(
-          Fault::transport, join({"the session's stream ended, and ",
-                                  std::to_string(resumption_.attempts),
-                                  " attempts in a row to open it again failed"})));
+      lose_stream(fault(Fault::transport, join({"the session's stream ended, and ",
+                                                std::to_string(resumption_.attempts),
+                                                " attempts in a row to open it again "
+                                                "failed"})),
+                  true);
       return;
     }
     if (!pause(receiver.delay(resumption_.delay), stop)) {
@@ -749,6 +763,37 @@ void HttpChannel::lost_session() {
   }
   incoming_->closed(
       fault(Fault::transport, "the server no longer knows the session (HTTP 404)"));
+}
+
+void HttpChannel::lose_stream(ClientError why, const bool again) {
+  {
+    // Before the client hears, so that a listen_again() it calls tries.
+    const std::scoped_lock lock{mutex_};
+    own_ = again ? Own::lost : Own::refused;
+  }
+  incoming_->stream_lost(std::move(why));
+}
+
+bool HttpChannel::listen_again() {
+  const std::scoped_lock lock{mutex_};
+  if (closing_ || incoming_ == nullptr || session_.empty()) {
+    return false;
+  }
+  if (own_ == Own::listening) {
+    return true;
+  }
+  if (own_ != Own::lost || running_.size() >= most_in_flight) {
+    return false;
+  }
+  auto listener = std::make_shared<Exchange>();
+  listener->listen = true;
+  listener->version = legacy_version_;
+  // The messages after it wait for its status, as after the handshake.
+  if (!launch(std::move(listener))) {
+    return false;
+  }
+  own_ = Own::listening;
+  return true;
 }
 
 Reply<void> HttpChannel::add_own(std::vector<HttpHeader>& headers) const {

@@ -896,7 +896,9 @@ public:
   /// a handshake session it sends `resources/subscribe`, and the updates come
   /// on the session's own stream: the output of a server on stdio, or the
   /// stream of the session's GET over HTTP, which a server that offers none
-  /// fails with Fault::transport. Either way the caller sees the same thing.
+  /// fails with Fault::transport, and one that wants authorization for it with
+  /// Fault::unauthorized. When that stream was lost, a later subscription
+  /// opens it again first. Either way the caller sees the same thing.
   ///
   /// A server that does not declare `resources.subscribe` fails with
   /// Fault::protocol, unsent. A URI the server will not watch is

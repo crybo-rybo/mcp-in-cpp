@@ -1037,23 +1037,37 @@ TEST_CASE("over HTTP a handshake subscription needs the session's own stream") {
   // Nothing stays subscribed.
   CHECK(std::ranges::count(http.methods(), std::string{"resources/subscribe"}) ==
         std::ranges::count(http.methods(), std::string{"resources/unsubscribe"}));
+  // A stream the server does not offer is not asked for again.
+  CHECK(fault_of(client->subscribe("zoo://feed", inbox.updated())) ==
+        mcp::Fault::transport);
+  CHECK(std::ranges::count(http.methods(), std::string{"GET"}) == 1);
 }
 
-TEST_CASE("over HTTP a handshake subscription ends when the session's stream is lost") {
+TEST_CASE("over HTTP a handshake subscription ends when the session's stream is "
+          "lost and a later one opens it again") {
   fake::Http http;
-  Feed feed;
+  Feed first;
+  Feed second;
   const auto legacy =
-      std::make_shared<fake::Respond>(http_server(mcp::Era::legacy, feed));
+      std::make_shared<fake::Respond>(http_server(mcp::Era::legacy, first));
   std::mutex mutex;
   int gets = 0;
+  bool down = false;
   http.answer([&](const fake::Request& request, fake::Exchange& exchange) {
     if (request.method == "GET") {
-      const std::scoped_lock lock{mutex};
-      if (++gets > 1) {
-        // The stream cannot be opened again.
+      std::unique_lock lock{mutex};
+      ++gets;
+      if (gets > 1 && down) {
+        // The stream cannot be opened again, for now.
         exchange.start(503);
         return mcp::Reply<void>{};
       }
+      if (gets > 1) {
+        lock.unlock();
+        second.serve(exchange);
+        return mcp::Reply<void>{};
+      }
+      down = true;
     }
     return (*legacy)(request, exchange);
   });
@@ -1064,26 +1078,41 @@ TEST_CASE("over HTTP a handshake subscription ends when the session's stream is 
   mcp::Reply<mcp::Subscription> subscription =
       client->subscribe("zoo://feed", inbox.updated(), inbox.ended());
   REQUIRE(subscription.has_value());
-  feed.push(updated("", "zoo://feed"));
+  first.push(updated("", "zoo://feed"));
   REQUIRE(inbox.await(1).size() == 1);
-  feed.finish();
+  first.finish();
   const std::optional<mcp::ClientError> why = inbox.await_end();
   REQUIRE(why.has_value());
   CHECK(why->fault == mcp::Fault::transport);
   CHECK_FALSE(subscription->active());
   // The server is told, though the caller keeps the handle.
   CHECK(http.await_rpc("resources/unsubscribe").has_value());
-  // Calls go on: only the stream is gone.
-  CHECK(fault_of(client->subscribe("zoo://feed", inbox.updated())) ==
-        mcp::Fault::transport);
+  {
+    const std::scoped_lock lock{mutex};
+    // The first GET, and two attempts to open it again.
+    CHECK(gets == 3);
+    down = false;
+  }
+  // Calls go on, and a later subscription opens the stream again.
+  Inbox later;
+  mcp::Reply<mcp::Subscription> again =
+      client->subscribe("zoo://feed", later.updated(), later.ended());
+  REQUIRE(again.has_value());
+  CHECK(again->active());
+  second.push(updated("", "zoo://feed"));
+  CHECK(later.await(1) == std::vector<std::string>{"zoo://feed"});
+  const std::scoped_lock lock{mutex};
+  CHECK(gets == 4);
 }
 
 TEST_CASE("over HTTP a session's GET that needs authorization says so") {
   fake::Http http;
-  const auto legacy = std::make_shared<fake::Respond>(fake::serving(
-      {{"initialize", initialized_with(subscribing)}, {"resources/subscribe", "{}"}}));
-  http.answer([legacy](const fake::Request& request, fake::Exchange& exchange) {
-    if (request.method == "GET") {
+  Feed feed;
+  const auto legacy =
+      std::make_shared<fake::Respond>(http_server(mcp::Era::legacy, feed));
+  std::atomic<bool> authorized{false};
+  http.answer([&](const fake::Request& request, fake::Exchange& exchange) {
+    if (request.method == "GET" && !authorized) {
       exchange.start(401,
                      {{.name = "WWW-Authenticate", .value = R"(Bearer realm="zoo")"}});
       return mcp::Reply<void>{};
@@ -1099,6 +1128,13 @@ TEST_CASE("over HTTP a session's GET that needs authorization says so") {
   CHECK(refused.error().fault == mcp::Fault::unauthorized);
   REQUIRE(refused.error().data.has_value());
   CHECK(refused.error().data->text == R"("Bearer realm=\"zoo\"")");
+  // Once the client is authorized, a later subscription opens the stream.
+  authorized = true;
+  mcp::Reply<mcp::Subscription> subscription =
+      client->subscribe("zoo://feed", inbox.updated());
+  REQUIRE(subscription.has_value());
+  feed.push(updated("", "zoo://feed"));
+  CHECK(inbox.await(1) == std::vector<std::string>{"zoo://feed"});
 }
 
 TEST_CASE("over HTTP a 404 to a session's GET once its stream was open ends the "
