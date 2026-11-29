@@ -10,6 +10,7 @@
 #include <mcp/client.hpp>
 #include <mcp/mcp.hpp>
 #include <memory>
+#include <meta>
 #include <mutex>
 #include <optional>
 #include <scrydantic/scrydantic.hpp>
@@ -168,38 +169,37 @@ std::string read_result(const std::string_view id, const std::string_view conten
 } // namespace
 
 // The rules a member must follow, as the static_assert of Server::add reports
-// them.
-static_assert(mcp::detail::member_problem(^^stock::Rejected::moved, ^^stock::Rejected,
-                                          false) ==
-              "is &&-qualified, so the toolbox cannot call it");
-static_assert(mcp::detail::member_problem(^^stock::Rejected::changes, ^^stock::Rejected,
-                                          true) ==
-              "is not a const member function, and the toolbox is const");
-static_assert(mcp::detail::member_problem(^^stock::Rejected::changes, ^^stock::Rejected,
-                                          false)
-                  .empty());
-static_assert(mcp::detail::member_problem(^^stock::Rejected::taken, ^^stock::Rejected,
-                                          false) ==
-              "takes its explicit object parameter by rvalue reference, so the "
-              "toolbox cannot call it");
+// them for a resource or a prompt: Scrydantic's, under Server::add's name.
+template <std::meta::info Function, typename Object = void>
+consteval std::string_view member_diagnostic() {
+  return scrydantic::member_call_diagnostic<Function, Object>("mcp::Server::add");
+}
+
+static_assert(member_diagnostic<^^stock::Rejected::moved, stock::Rejected>() ==
+              "mcp::Server::add<^^stock::Rejected::moved>(): stock::Rejected::moved "
+              "is &&-qualified, so an lvalue object cannot call it");
+static_assert(member_diagnostic<^^stock::Rejected::changes, const stock::Rejected>() ==
+              "mcp::Server::add<^^stock::Rejected::changes>(): "
+              "stock::Rejected::changes is not a const member function, and the "
+              "object is const");
+static_assert(member_diagnostic<^^stock::Rejected::changes, stock::Rejected>().empty());
+static_assert(member_diagnostic<^^stock::Rejected::taken, stock::Rejected>() ==
+              "mcp::Server::add<^^stock::Rejected::taken>(): stock::Rejected::taken "
+              "takes its explicit object parameter by rvalue reference, so an "
+              "lvalue object cannot call it");
 static_assert(
-    mcp::detail::member_problem(
+    member_diagnostic<
         scrydantic::annotated_functions_of(^^stock::Rejected, ^^mcp::resource).back(),
-        ^^stock::Rejected, false) == "is not a public member function");
-static_assert(mcp::detail::member_problem(^^stock::Rejected::changes,
-                                          {
-                                          },
-                                          false) ==
-              "is a non-static member function; add a std::shared_ptr of its class "
-              "to the server as a toolbox");
-static_assert(mcp::detail::member_problem(^^stock::Library::about,
-                                          {
-                                          },
-                                          false)
-                  .empty());
-static_assert(mcp::detail::member_problem(^^stock::Library::reads, ^^stock::Library,
-                                          true)
-                  .empty());
+        stock::Rejected>() ==
+    "mcp::Server::add<^^stock::Rejected::hidden>(): stock::Rejected::hidden is not "
+    "a public member function");
+static_assert(member_diagnostic<^^stock::Rejected::changes>() ==
+              "mcp::Server::add<^^stock::Rejected::changes>(): "
+              "stock::Rejected::changes is a non-static member function, so it "
+              "needs an object of stock::Rejected");
+static_assert(member_diagnostic<^^stock::Library::about>().empty());
+static_assert(
+    member_diagnostic<^^stock::Library::reads, const stock::Library>().empty());
 static_assert(mcp::detail::toolbox_diagnostic<stock::Library>().empty());
 static_assert(mcp::detail::toolbox_diagnostic<const stock::Catalog>().empty());
 static_assert(mcp::detail::toolbox_diagnostic<stock::Plain>() ==
