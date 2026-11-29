@@ -28,6 +28,7 @@
 #include <mutex>
 #include <optional>
 #include <scrydantic/scrydantic.hpp>
+#include <set>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -292,8 +293,8 @@ struct Watch {
   std::optional<ClientError> why;
   // Whether it has been released on the wire, or is being.
   bool released{};
-  // How many of its updates wait in the hub's queue.
-  std::size_t waiting{};
+  // The URIs of its updates that wait in the hub's queue, each once.
+  std::set<std::string, std::less<>> waiting;
 };
 
 // A client's subscriptions, and the thread that runs their handlers, one
@@ -2338,7 +2339,7 @@ void Hub::run() {
         }
       }
     } else {
-      --watch.waiting;
+      watch.waiting.erase(event.uri);
       // The updates that came before its end are still its own.
       call = (watch.phase == Phase::open || watch.phase == Phase::ending) &&
              static_cast<bool>(watch.updated);
@@ -2376,16 +2377,14 @@ void Hub::update(const std::shared_ptr<Watch>& watch, const std::string_view uri
       return;
     }
     // An update that waits already says the same.
-    for (const Event& waiting : queue) {
-      if (waiting.watch == watch && !waiting.end.has_value() && waiting.uri == uri) {
-        return;
-      }
+    if (watch->waiting.contains(uri)) {
+      return;
     }
-    behind = watch->waiting >= most_waiting;
+    behind = watch->waiting.size() >= most_waiting;
     if (!behind) {
       queue.push_back(
           Event{.watch = watch, .uri = std::string{uri}, .end = std::nullopt});
-      ++watch->waiting;
+      watch->waiting.emplace(uri);
     }
   }
   if (behind) {

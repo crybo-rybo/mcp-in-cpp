@@ -574,6 +574,43 @@ TEST_CASE("a handler that waits holds up only the updates after it") {
   CHECK(inbox.await(1).size() == 1);
 }
 
+TEST_CASE("an update the same as one that waits is dropped") {
+  scripted::Opened opened = open_in(mcp::Era::modern);
+  REQUIRE(opened.client.has_value());
+  scripted::Script& script = *opened.script;
+  script.respond = agreeing;
+  std::promise<void> entered;
+  std::promise<void> leave;
+  std::shared_future<void> leaving = leave.get_future().share();
+  bool first = true;
+  Inbox inbox;
+  const mcp::ResourceUpdated keep = inbox.updated();
+  mcp::Reply<mcp::Subscription> subscription =
+      opened.client->subscribe("zoo://feed", [&](const std::string_view uri) {
+        keep(uri);
+        if (std::exchange(first, false)) {
+          entered.set_value();
+          leaving.wait();
+        }
+      });
+  REQUIRE(subscription.has_value());
+  const std::string id = script.await("subscriptions/listen")->id;
+  script.deliver(updated(id, "zoo://feed"));
+  REQUIRE(entered.get_future().wait_for(updates::patience) ==
+          std::future_status::ready);
+  // The one that runs no longer waits.
+  for (const std::string_view uri :
+       {"zoo://feed", "zoo://feed/a", "zoo://feed", "zoo://feed/b", "zoo://feed/a"}) {
+    script.deliver(updated(id, uri));
+  }
+  leave.set_value();
+  CHECK(inbox.await(4) == std::vector<std::string>{"zoo://feed", "zoo://feed",
+                                                   "zoo://feed/a", "zoo://feed/b"});
+  // Once it has been handed over, the same update waits again.
+  script.deliver(updated(id, "zoo://feed/a"));
+  CHECK(inbox.await(5).back() == "zoo://feed/a");
+}
+
 TEST_CASE("a cancellation waits for a handler that cancelled its own subscription") {
   scripted::Opened opened = open_in(mcp::Era::modern);
   REQUIRE(opened.client.has_value());
