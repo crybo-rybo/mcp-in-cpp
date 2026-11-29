@@ -160,6 +160,11 @@ auto client = mcp::connect("http://127.0.0.1:8000/mcp", http,
   whether to ask before a call; `Server::annotate` does the same at run time.
   Resources support fixed URIs, `{var}` / `{+path}` URI templates, and
   handshake subscriptions (`Server::resource_updated`).
+- **Completion** — `[[= mcp::completes{city_names}]]` on a prompt or
+  resource-template parameter names a function (or a toolbox member,
+  `&Library::genres`) that suggests values as a person types, given the other
+  arguments already chosen. Scoped-enum parameters suggest their enumerators by
+  default; `Server::completes` sets a provider at run time.
 - **Context & client interaction** — Take `mcp::Progress`, `mcp::Logger`,
   `std::stop_token`, `mcp::Elicitation` (typed forms or raw JSON Schema),
   `mcp::Sampling`, or `mcp::Roots` in any parameter position. They are injected
@@ -178,8 +183,7 @@ server that handles requests on several threads calls the endpoint from each.
 
 **Not yet implemented:** OAuth authorization flows, client-side standalone GET
 streams and change subscriptions, `2026-07-28` push notifications on
-`subscriptions/listen`, URL elicitation, custom completion providers, and
-`mcp::launch` on Windows.
+`subscriptions/listen`, URL elicitation, and `mcp::launch` on Windows.
 
 ## Requirements
 

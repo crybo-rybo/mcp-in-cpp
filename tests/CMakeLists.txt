@@ -20,6 +20,7 @@ add_executable(
   client_feature_tests.cpp
   client_stdio_tests.cpp
   client_tests.cpp
+  completion_tests.cpp
   crypto_tests.cpp
   envelope_tests.cpp
   feature_tests.cpp

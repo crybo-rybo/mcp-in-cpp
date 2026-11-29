@@ -1,8 +1,9 @@
 /// @file
 /// The annotations that make a function a resource or a prompt, and the one
-/// that gives a tool a title and hints. A tool is marked with mcp::tool, which
-/// is Scrydantic's own. Each marks a free function, or a member function of a
-/// class whose shared object a server adds as a toolbox.
+/// that gives a tool a title and hints, each on a free function or on a member
+/// function of a class whose shared object a server adds as a toolbox; and
+/// mcp::completes, on a parameter of a resource or a prompt. A tool is marked
+/// with mcp::tool, which is Scrydantic's own.
 #pragma once
 
 #include <concepts>
@@ -81,6 +82,33 @@ struct prompt {
   static_text name{""};
   /// A title for people. Empty means none.
   static_text title{""};
+};
+
+/// Names what suggests values for a prompt's argument or a resource template's
+/// variable as a person types it, for `completion/complete`. It goes on the
+/// parameter.
+///
+///     std::vector<std::string> city_names(std::string_view typed);
+///
+///     [[= mcp::prompt{"Plan a trip around the weather"}]]
+///     std::string plan_trip([[= mcp::completes{city_names}]] std::string city);
+///
+/// The provider is a function, or a member function of the toolbox, which is
+/// called on the object the server shares: `mcp::completes{&Library::genres}`.
+/// It takes what has been typed as a `std::string_view`, or an
+/// mcp::CompletionRequest that holds the arguments chosen already too, either
+/// after an optional `const mcp::Context&`. It returns a
+/// `std::vector<std::string>` of suggestions, the most fitting first, or an
+/// mcp::Completion for one that pages its own, or a Result of either, whose
+/// failure fails the request. The server filters nothing, but sends 100 values
+/// at most and says when there are more. Calls may run side by side.
+///
+/// Without a provider, a parameter of a scoped enum is suggested the
+/// enumerators that begin with what has been typed, ignoring case, and any
+/// other parameter nothing. Server::completes() sets a provider at run time.
+template <typename Provider> struct completes {
+  /// The function, or a pointer to a member function of the toolbox.
+  Provider provider;
 };
 
 /// A hint of mcp::tool_info: true, false, or, by default, not given. It is set

@@ -149,9 +149,9 @@ struct[[ = rename_all{camel_case}, = skip_null ]] GetPromptResult {
   std::vector<mcp::PromptMessage> messages;
 };
 
-struct[[= rename_all{camel_case}]] Completion {
+struct[[ = rename_all{camel_case}, = skip_null ]] Completion {
   std::vector<std::string> values;
-  std::int64_t total{};
+  std::optional<std::int64_t> total;
   bool has_more{};
 };
 

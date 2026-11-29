@@ -347,27 +347,6 @@ struct PromptResult {
   std::vector<PromptMessage> messages{};
 };
 
-/// Names a prompt whose argument complete() completes.
-struct PromptReference {
-  std::string name{};
-};
-
-/// Names a resource template whose variable complete() completes, by its URI
-/// template as the server lists it.
-struct ResourceTemplateReference {
-  std::string uri{};
-};
-
-/// What a server suggests for an argument, from `completion/complete`.
-struct Completion {
-  /// The suggestions, the most fitting first.
-  std::vector<std::string> values{};
-  /// How many suggestions there are in all, if the server knows.
-  std::optional<std::int64_t> total{};
-  /// Whether there are more suggestions than `values` holds.
-  bool has_more{};
-};
-
 namespace detail {
 
 // What a typed call of `function` returns: the function's value type, with a

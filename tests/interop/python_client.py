@@ -6,9 +6,10 @@ It connects three times over stdio, and the same three times over Streamable
 HTTP, with the server started as `--http PORT`: as the client connects by
 default (a `server/discover` probe, then the 2026-07-28 revision), with the
 `initialize` handshake of the earlier revisions, and pinned to 2026-07-28
-without a probe. Each time it lists the tools and calls them, and checks what
-the client made of every answer. It needs `pip install mcp` (2.3 or newer), and
-exits non-zero on the first difference.
+without a probe. Each time it lists the tools and calls them, completes the
+arguments of a prompt and a template, and checks what the client made of every
+answer. It needs `pip install mcp` (2.3 or newer), and exits non-zero on the
+first difference.
 """
 
 import asyncio
@@ -67,6 +68,11 @@ async def exercise(
             check(
                 f"{tag} tools capability",
                 client.server_capabilities.tools is not None,
+                True,
+            )
+            check(
+                f"{tag} completions capability",
+                client.server_capabilities.completions is not None,
                 True,
             )
 
@@ -239,6 +245,27 @@ async def exercise(
             prompt.messages[0].content.text,
             "Plan 2 days in Lima. Read the forecast first, and its alerts.",
         )
+
+        # The city of the prompt and of the template is completed by the
+        # function that the parameter names.
+        completed = await client.complete(
+            types.PromptReference(name="plan_trip"), {"name": "city", "value": "L"}
+        )
+        check(
+            f"{tag} a prompt's argument is completed",
+            (completed.completion.values, completed.completion.total, completed.completion.has_more),
+            (["Lima"], 1, False),
+        )
+        completed = await client.complete(
+            types.ResourceTemplateReference(uri="weather://{city}/alerts"),
+            {"name": "city", "value": "O"},
+            context_arguments={},
+        )
+        check(f"{tag} a template's variable is completed", completed.completion.values, ["Oslo"])
+        completed = await client.complete(
+            types.PromptReference(name="plan_trip"), {"name": "days", "value": "1"}
+        )
+        check(f"{tag} an argument without a provider", completed.completion.values, [])
 
         try:
             await client.call_tool("fly", {})

@@ -168,6 +168,27 @@ consteval std::string_view tool_info_diagnostic(const std::meta::info entity) {
   return {};
 }
 
+// Why binding `entity` finds mcp::completes where it does nothing, on a
+// parameter of a tool, as a message that names the tool; empty when it does
+// not.
+consteval std::string_view tool_completes_diagnostic(const std::meta::info entity) {
+  for (const std::meta::info function : carrying(entity, ^^scrydantic::tool)) {
+    const bool completes = std::ranges::any_of(
+        std::meta::parameters_of(function), [](const std::meta::info parameter) {
+          return !completes_of(parameter).empty();
+        });
+    if (completes &&
+        std::meta::annotations_of_with_type(function, ^^resource).empty() &&
+        std::meta::annotations_of_with_type(function, ^^prompt).empty()) {
+      return static_text_of(
+          "mcp::Server::add(): " + std::string{std::meta::display_string_of(function)} +
+          " is a tool, and mcp::completes completes only the parameters of a "
+          "prompt or a resource template");
+    }
+  }
+  return {};
+}
+
 // Why a toolbox of type `Toolbox` cannot be added, or empty when it can. What
 // each member needs is checked where it is bound.
 template <typename Toolbox> consteval std::string_view toolbox_diagnostic() {
@@ -232,7 +253,8 @@ public:
   /// A tool carries mcp::tool and follows the rules of scrydantic::bind(), with
   /// mcp::Context as the call context; mcp::tool_info beside it gives it a
   /// title and hints. A resource carries mcp::resource and a
-  /// prompt mcp::prompt; their parameters follow the same rules.
+  /// prompt mcp::prompt; their parameters follow the same rules, and
+  /// mcp::completes on one names what suggests its values.
   /// @tparam Entity Reflection of a namespace or of a function.
   /// @tparam Tools, Resources, Prompts Leave defaulted: the functions as the
   /// calling translation unit sees them.
@@ -249,6 +271,8 @@ public:
     if constexpr (!std::meta::is_type(Entity)) {
       constexpr std::string_view problem = detail::tool_info_diagnostic(Entity);
       static_assert(problem.empty(), problem);
+      constexpr std::string_view completes = detail::tool_completes_diagnostic(Entity);
+      static_assert(completes.empty(), completes);
       if constexpr (problem.empty()) {
         logs_ = logs_ || detail::takes_logger(Entity);
         if constexpr (detail::has_tools(Entity)) {
@@ -288,6 +312,8 @@ public:
     static_assert(problem.empty(), problem);
     constexpr std::string_view info_problem = detail::tool_info_diagnostic(^^Toolbox);
     static_assert(info_problem.empty(), info_problem);
+    constexpr std::string_view completes = detail::tool_completes_diagnostic(^^Toolbox);
+    static_assert(completes.empty(), completes);
     if constexpr (problem.empty() && info_problem.empty()) {
       if (toolbox == nullptr) {
         fail("a toolbox is null");
@@ -319,6 +345,37 @@ public:
   /// @param info Its title and hints; what is empty or not given is not sent.
   Server& annotate(std::string_view tool, ToolInfo info);
 
+  /// Sets what suggests values for an argument of a prompt added already, in
+  /// place of what it had, from mcp::completes or an enum. A prompt or an
+  /// argument that the server does not have makes status() fail.
+  ///
+  ///     server.completes(mcp::PromptReference{"plan_trip"}, "city",
+  ///                      [atlas](std::string_view typed) {
+  ///                        return atlas->cities_starting(typed);
+  ///                      });
+  /// @param prompt The prompt.
+  /// @param argument The argument's name.
+  /// @param provider A function or a function object that takes and returns
+  /// what a provider of mcp::completes does, or an mcp::CompletionProvider.
+  template <typename Provider>
+  Server& completes(const PromptReference& prompt, const std::string_view argument,
+                    Provider provider) {
+    return complete_with(prompt, argument,
+                         detail::completion_provider(std::move(provider)));
+  }
+
+  /// Sets what suggests values for a variable of a resource template added
+  /// already, as for a prompt's argument.
+  /// @param resource The template, as it was added.
+  /// @param variable The variable's name.
+  /// @param provider As for a prompt's argument.
+  template <typename Provider>
+  Server& completes(const ResourceTemplateReference& resource,
+                    const std::string_view variable, Provider provider) {
+    return complete_with(resource, variable,
+                         detail::completion_provider(std::move(provider)));
+  }
+
   /// Adds resources that are already bound.
   Server& add(std::vector<BoundResource> resources);
 
@@ -327,9 +384,10 @@ public:
 
   /// Whether the server can be served. It cannot when two of its tools share a
   /// name or one has no handler, when two resources share a URI or two prompts
-  /// a name, when annotate() named no tool, or when a toolbox added is null;
-  /// the error says which. A Connection to such a server answers every request
-  /// with an internal error.
+  /// a name, when a completion provider is for an argument that is not there,
+  /// when annotate() named no tool, or when a toolbox added is null; the error
+  /// says which. A Connection to such a server answers every request with an
+  /// internal error.
   [[nodiscard]] Status status() const;
 
   /// Writes one line to the server's log, as the server does for a failure of
@@ -378,9 +436,15 @@ private:
   void write_resource_lists();
   void write_prompt_list();
 
+  // Sets the provider of an argument of a prompt, or a variable of a template.
+  Server& complete_with(const PromptReference& prompt, std::string_view argument,
+                        CompletionProvider provider);
+  Server& complete_with(const ResourceTemplateReference& resource,
+                        std::string_view variable, CompletionProvider provider);
+
   // Whether the server answers completion/complete: it has a prompt or a
   // resource template.
-  [[nodiscard]] bool completes() const noexcept;
+  [[nodiscard]] bool offers_completion() const noexcept;
   // The capabilities a client is told of in discovery, or in a handshake.
   [[nodiscard]] wire::ServerCapabilities capabilities(bool handshake) const;
   // The `_meta` of every modern result.
@@ -492,7 +556,8 @@ private:
   [[nodiscard]] std::string list_prompts(const Request& request) const;
   [[nodiscard]] std::string get_prompt(const Request& request,
                                        const Notify& notify) const;
-  [[nodiscard]] std::string complete(const Request& request) const;
+  [[nodiscard]] std::string complete(const Request& request,
+                                     const Notify& notify) const;
   // The context of a call of this request, which reports progress to `notify`.
   // What a call keeps while it runs: the state of its progress and its log.
   struct Call;

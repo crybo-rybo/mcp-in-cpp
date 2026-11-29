@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <map>
 #include <mcp/annotations.hpp>
 #include <mcp/content.hpp>
 #include <mcp/context.hpp>
@@ -33,6 +34,46 @@ struct PromptMessage {
   ContentBlock content;
 };
 
+/// Names a prompt, whose argument a completion completes.
+struct PromptReference {
+  std::string name{};
+};
+
+/// Names a resource template, whose variable a completion completes, by its URI
+/// template as the server lists it.
+struct ResourceTemplateReference {
+  std::string uri{};
+};
+
+/// What a server suggests for an argument: what `completion/complete` answers,
+/// and what a completion provider may return.
+struct Completion {
+  /// The suggestions, the most fitting first. A server sends 100 at most.
+  std::vector<std::string> values{};
+  /// How many suggestions there are in all, if known.
+  std::optional<std::int64_t> total{};
+  /// Whether there are more suggestions than `values` holds.
+  bool has_more{};
+};
+
+/// What a completion provider is asked.
+struct CompletionRequest {
+  /// What has been typed so far.
+  std::string_view value{};
+  /// The other arguments of the prompt, or variables of the template, that are
+  /// chosen already, by name, as the client sends them.
+  std::map<std::string, std::string> arguments{};
+};
+
+/// Suggests values for one argument of a prompt or one variable of a resource
+/// template. mcp::completes makes one, and Server::completes() sets one.
+using CompletionProvider = std::function<Result<Completion>(
+    const Context& context, const CompletionRequest& request)>;
+
+/// The completion providers of a prompt's arguments or a template's variables,
+/// by name.
+using CompletionProviders = std::map<std::string, CompletionProvider, std::less<>>;
+
 /// A resource or a resource template, ready to list and read.
 struct BoundResource {
   /// The resource's URI, or the template when `is_template`.
@@ -52,6 +93,9 @@ struct BoundResource {
       const Context& context, std::string_view uri,
       const scrydantic::JsonView& variables)>
       read{};
+  /// Suggests values for the template's variables, by name. A variable without
+  /// a provider is suggested nothing.
+  CompletionProviders completions{};
 };
 
 /// One argument of a prompt.
@@ -73,6 +117,9 @@ struct BoundPrompt {
   std::function<Result<std::vector<PromptMessage>>(
       const Context& context, const scrydantic::JsonView& arguments)>
       get{};
+  /// Suggests values for the arguments, by name. An argument without a
+  /// provider is suggested nothing.
+  CompletionProviders completions{};
 };
 
 /// Matches a URI against a template of mcp::resource. On a match, returns the
@@ -91,8 +138,8 @@ struct template_variables {
 
 // It reads the text a character at a time: under -fsanitize=undefined, GCC
 // cannot evaluate string_view's searches of an annotation's static text at
-// compile time.
-consteval template_variables variables_of(const std::string_view uri) {
+// compile time. A server reads a template bound by hand with it at run time.
+constexpr template_variables variables_of(const std::string_view uri) {
   template_variables found;
   std::size_t at = 0;
   while (at < uri.size()) {
@@ -333,6 +380,296 @@ auto call_bound(Object* const object, const Context& context,
   }
 }
 
+// ---- Completion -------------------------------------------------------------
+
+// Whether a completion provider may return `Type`, when it is not a Result.
+template <typename Type>
+inline constexpr bool is_suggestion_v =
+    std::is_same_v<Type, std::vector<std::string>> || std::is_same_v<Type, Completion>;
+
+// Whether a completion provider may return `Type`.
+template <typename Type>
+inline constexpr bool is_completion_value_v = is_suggestion_v<Type>;
+template <typename Type>
+inline constexpr bool is_completion_value_v<std::expected<Type, scrydantic::Error>> =
+    is_suggestion_v<Type>;
+
+// How a completion provider takes its request: what has been typed, or the
+// whole request, either after the call's context; or neither.
+enum class provider_form : std::uint8_t {
+  none,
+  typed,
+  context_typed,
+  request,
+  context_request
+};
+
+// How `Provider` takes its request, called after `Object`: the toolbox, for a
+// member function, or nothing.
+template <typename Provider, typename... Object> consteval provider_form form_of() {
+  if constexpr (std::is_invocable_v<Provider, Object..., std::string_view>) {
+    return provider_form::typed;
+  } else if constexpr (std::is_invocable_v<Provider, Object..., const Context&,
+                                           std::string_view>) {
+    return provider_form::context_typed;
+  } else if constexpr (std::is_invocable_v<Provider, Object...,
+                                           const CompletionRequest&>) {
+    return provider_form::request;
+  } else if constexpr (std::is_invocable_v<Provider, Object..., const Context&,
+                                           const CompletionRequest&>) {
+    return provider_form::context_request;
+  } else {
+    return provider_form::none;
+  }
+}
+
+// Calls a provider in its form, on `object` for a member function.
+template <provider_form Form, typename Provider, typename... Object>
+decltype(auto) invoke_provider(const Provider& provider, const Context& context,
+                               const CompletionRequest& request, Object&... object) {
+  if constexpr (Form == provider_form::typed) {
+    return std::invoke(provider, object..., request.value);
+  } else if constexpr (Form == provider_form::context_typed) {
+    return std::invoke(provider, object..., context, request.value);
+  } else if constexpr (Form == provider_form::request) {
+    return std::invoke(provider, object..., request);
+  } else {
+    return std::invoke(provider, object..., context, request);
+  }
+}
+
+// Why `Provider` cannot complete an argument, called after `Object`, or empty
+// when it can.
+template <typename Provider, typename... Object>
+consteval std::string_view signature_problem() {
+  constexpr provider_form form = form_of<const Provider&, Object...>();
+  if constexpr (form == provider_form::none) {
+    return "takes neither a std::string_view nor a const mcp::CompletionRequest&, "
+           "after an optional const mcp::Context&";
+  } else {
+    using Returned = std::remove_cvref_t<decltype(invoke_provider<form>(
+        std::declval<const Provider&>(), std::declval<const Context&>(),
+        std::declval<const CompletionRequest&>(), std::declval<Object>()...))>;
+    if constexpr (!is_completion_value_v<Returned>) {
+      return "returns neither a std::vector<std::string> nor an mcp::Completion, "
+             "nor a Result of either";
+    } else {
+      return {};
+    }
+  }
+}
+
+// The class of a pointer to member.
+template <typename Pointer> struct member_class {};
+template <typename Member, typename Class> struct member_class<Member Class::*> {
+  using type = Class;
+};
+
+// Why the provider of mcp::completes cannot complete an argument of a function
+// bound on an `Object`, or without one when `Object` is void; empty when it can.
+template <typename Provider, typename Object>
+consteval std::string_view provider_problem() {
+  if constexpr (!std::is_member_pointer_v<Provider>) {
+    return signature_problem<Provider>();
+  } else if constexpr (std::is_void_v<Object>) {
+    return "is a member function; add a std::shared_ptr of its class to the server "
+           "as a toolbox";
+  } else if constexpr (!std::is_base_of_v<typename member_class<Provider>::type,
+                                          std::remove_cv_t<Object>>) {
+    return "is a member of a class that the toolbox is not";
+  } else if constexpr (form_of<const Provider&, Object&>() == provider_form::none &&
+                       form_of<const Provider&, std::remove_cv_t<Object>&>() !=
+                           provider_form::none) {
+    return "is not a const member function, and the toolbox is const";
+  } else {
+    return signature_problem<Provider, Object&>();
+  }
+}
+
+// A completion, from what a provider returned. A list of values is all there
+// are.
+template <typename Value> Result<Completion> completion_of(Value&& value) {
+  using Type = std::remove_cvref_t<Value>;
+  if constexpr (is_result<Type>::value) {
+    if (!value) {
+      return std::unexpected(std::forward<Value>(value).error());
+    }
+    return completion_of(*std::forward<Value>(value));
+  } else if constexpr (std::is_same_v<Type, std::vector<std::string>>) {
+    Completion completion{.values = std::forward<Value>(value)};
+    completion.total = static_cast<std::int64_t>(completion.values.size());
+    return completion;
+  } else {
+    return Completion{std::forward<Value>(value)};
+  }
+}
+
+// Calls a provider that signature_problem() admits, on `object` for a member
+// function.
+template <typename Provider, typename... Object>
+Result<Completion> call_provider(const Provider& provider, const Context& context,
+                                 const CompletionRequest& request, Object&... object) {
+  return completion_of(invoke_provider<form_of<const Provider&, Object&...>()>(
+      provider, context, request, object...));
+}
+
+// Text kept where a static_assert can show it.
+consteval std::string_view static_text_of(const std::string& text) {
+  return {std::define_static_string(text), text.size()};
+}
+
+// A copy of text, made a character at a time for the reason variables_of()
+// gives.
+consteval std::string owned_text(const std::string_view text) {
+  std::string owned;
+  for (const char letter : text) {
+    owned.push_back(letter);
+  }
+  return owned;
+}
+
+// Why a function or a function object cannot be given to Server::completes(),
+// as a message, or empty when it can.
+template <typename Provider> consteval std::string_view runtime_provider_diagnostic() {
+  std::string_view reason = signature_problem<Provider>();
+  if (std::is_member_pointer_v<Provider>) {
+    reason = "is a pointer to member; give a function object that calls it on its "
+             "object";
+  }
+  return reason.empty() ? std::string_view{}
+                        : static_text_of("mcp::Server::completes(): the provider " +
+                                         owned_text(reason));
+}
+
+// A CompletionProvider of what Server::completes() is given.
+template <typename Provider> CompletionProvider completion_provider(Provider provider) {
+  constexpr std::string_view problem = runtime_provider_diagnostic<Provider>();
+  static_assert(problem.empty(), problem);
+  if constexpr (std::is_same_v<Provider, CompletionProvider>) {
+    return provider;
+  } else if constexpr (!problem.empty()) {
+    return {};
+  } else {
+    return [provider = std::move(provider)](const Context& context,
+                                            const CompletionRequest& request) {
+      return call_provider(provider, context, request);
+    };
+  }
+}
+
+// The mcp::completes annotations that a member of an argument object carries,
+// as its parameter did.
+consteval std::vector<std::meta::info> completes_of(const std::meta::info member) {
+  std::vector<std::meta::info> found;
+  for (const std::meta::info note : std::meta::annotations_of(member)) {
+    const std::meta::info type = std::meta::type_of(note);
+    if (std::meta::has_template_arguments(type) &&
+        std::meta::template_of(type) == ^^completes) {
+      found.push_back(note);
+    }
+  }
+  return found;
+}
+
+// The type of a member of an argument object, without the std::optional of a
+// parameter with a default argument.
+template <typename Type> struct unwrapped {
+  using type = Type;
+};
+template <typename Type> struct unwrapped<std::optional<Type>> {
+  using type = Type;
+};
+
+// Why the mcp::completes of the field at `Index` of `Arguments` cannot be used
+// on an `Object`, or empty when it can.
+template <typename Arguments, std::size_t Index, typename Object>
+consteval std::string field_completion_problem() {
+  constexpr std::meta::info member = scrydantic::field_members_v<Arguments>[Index];
+  constexpr std::size_t count = completes_of(member).size();
+  if constexpr (count == 0) {
+    return {};
+  } else if constexpr (count > 1) {
+    return "carries mcp::completes more than once";
+  } else {
+    using Note = typename[:std::meta::type_of(completes_of(member)[0]):];
+    constexpr std::string_view reason =
+        provider_problem<decltype(Note::provider), Object>();
+    return reason.empty() ? std::string{} : "has a provider that " + owned_text(reason);
+  }
+}
+
+// Why the mcp::completes on the parameters of `Function`, whose argument object
+// is `Arguments`, cannot be used on an `Object`, as a message that names the
+// function and the parameter; empty when they can.
+template <std::meta::info Function, typename Arguments, typename Object>
+consteval std::string_view completion_diagnostic() {
+  std::string text;
+  [&]<std::size_t... Index>(std::index_sequence<Index...> /*unused*/) {
+    (
+        [&] {
+          const std::string reason =
+              field_completion_problem<Arguments, Index, Object>();
+          if (text.empty() && !reason.empty()) {
+            text = "mcp::Server::add(): the parameter " +
+                   owned_text(scrydantic::fields_v<Arguments>[Index].key) + " of " +
+                   std::string{std::meta::display_string_of(Function)} + " " + reason;
+          }
+        }(),
+        ...);
+  }(std::make_index_sequence<scrydantic::fields_v<Arguments>.size()>{});
+  return text.empty() ? std::string_view{} : static_text_of(text);
+}
+
+// Suggests the names of an enum's enumerators that begin with what has been
+// typed, ignoring case.
+[[nodiscard]] Completion enumerators_from(std::span<const std::string_view> names,
+                                          std::string_view typed);
+
+// Adds the provider of the field at `Index` of `Arguments`, if it has one: its
+// mcp::completes, called on `object` for a member function, or else the
+// enumerators of a scoped enum.
+template <typename Arguments, std::size_t Index, typename Object>
+void add_completion(CompletionProviders& providers,
+                    const std::shared_ptr<Object>& object) {
+  constexpr std::meta::info member = scrydantic::field_members_v<Arguments>[Index];
+  using Value = typename unwrapped<typename[:std::meta::type_of(member):]>::type;
+  std::string key{scrydantic::fields_v<Arguments>[Index].key};
+  if constexpr (completes_of(member).size() == 1) {
+    constexpr std::meta::info note = completes_of(member)[0];
+    using Note = typename[:std::meta::type_of(note):];
+    static constexpr Note annotation = std::meta::extract<Note>(note);
+    if constexpr (std::is_member_pointer_v<decltype(Note::provider)>) {
+      providers.emplace(std::move(key), [object](const Context& context,
+                                                 const CompletionRequest& request) {
+        return call_provider(annotation.provider, context, request, *object);
+      });
+    } else {
+      providers.emplace(std::move(key),
+                        [](const Context& context, const CompletionRequest& request) {
+                          return call_provider(annotation.provider, context, request);
+                        });
+    }
+  } else if constexpr (std::is_scoped_enum_v<Value>) {
+    providers.emplace(std::move(key),
+                      [](const Context& /*unused*/,
+                         const CompletionRequest& request) -> Result<Completion> {
+                        return enumerators_from(scrydantic::enumerators_v<Value>,
+                                                request.value);
+                      });
+  }
+}
+
+// The providers of the fields of `Arguments`, by key, once
+// completion_diagnostic() has admitted them.
+template <typename Arguments, typename Object>
+CompletionProviders completions_of(const std::shared_ptr<Object>& object) {
+  CompletionProviders providers;
+  [&]<std::size_t... Index>(std::index_sequence<Index...> /*unused*/) {
+    (add_completion<Arguments, Index, Object>(providers, object), ...);
+  }(std::make_index_sequence<scrydantic::fields_v<Arguments>.size()>{});
+  return providers;
+}
+
 // Binds a resource function, called on `object` for a member of a toolbox, or
 // without one when `Object` is void.
 template <std::meta::info Function, typename Binding, typename Object = void>
@@ -343,9 +680,13 @@ BoundResource bind_resource(std::shared_ptr<Object> object = {}) {
   using Arguments = scrydantic::arguments_t<Function, Context, Binding>;
   static_assert(resource_problem<Arguments>(annotation.uri.view()).empty(),
                 std::string_view{resource_problem<Arguments>(annotation.uri.view())});
-  if constexpr (!member.empty()) {
+  constexpr std::string_view completion =
+      completion_diagnostic<Function, Arguments, Object>();
+  static_assert(completion.empty(), completion);
+  if constexpr (!member.empty() || !completion.empty()) {
     return {};
   } else {
+    CompletionProviders completions = completions_of<Arguments>(object);
     return {
         .uri = std::string{annotation.uri.view()},
         .is_template = is_uri_template(annotation.uri.view()),
@@ -370,6 +711,7 @@ BoundResource bind_resource(std::shared_ptr<Object> object = {}) {
           return resource_contents(uri, annotation.mime_type.view(),
                                    std::move(*called));
         },
+        .completions = std::move(completions),
     };
   }
 }
@@ -399,9 +741,13 @@ BoundPrompt bind_prompt(std::shared_ptr<Object> object = {}) {
   constexpr std::string_view member = member_diagnostic<Function, Object>();
   static_assert(member.empty(), member);
   using Arguments = scrydantic::arguments_t<Function, Context, Binding>;
-  if constexpr (!member.empty()) {
+  constexpr std::string_view completion =
+      completion_diagnostic<Function, Arguments, Object>();
+  static_assert(completion.empty(), completion);
+  if constexpr (!member.empty() || !completion.empty()) {
     return {};
   } else {
+    CompletionProviders completions = completions_of<Arguments>(object);
     BoundPrompt bound{
         .name = std::string{name_or(annotation.name.view(), Function)},
         .title = std::string{annotation.title.view()},
@@ -422,6 +768,7 @@ BoundPrompt bind_prompt(std::shared_ptr<Object> object = {}) {
           }
           return prompt_messages(std::move(*called));
         },
+        .completions = std::move(completions),
     };
     static constexpr std::span<const std::size_t> order =
         std::define_static_array(declaration_order<Arguments>());

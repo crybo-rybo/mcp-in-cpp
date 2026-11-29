@@ -46,6 +46,39 @@ constexpr std::string_view log_level_key = "io.modelcontextprotocol/logLevel";
 // The lifetime of a requestState: how long a client may take to answer.
 constexpr std::chrono::seconds state_lifetime{600};
 
+// The most values one completion sends, as the protocol allows.
+constexpr std::size_t most_completions = 100;
+
+// Whether a prompt has an argument of this name.
+[[nodiscard]] bool has_argument(const BoundPrompt& prompt,
+                                const std::string_view name) {
+  return std::ranges::find(prompt.arguments, name, &PromptArgument::name) !=
+         prompt.arguments.end();
+}
+
+// Whether a resource is a template with a variable of this name.
+[[nodiscard]] bool has_variable(const BoundResource& resource,
+                                const std::string_view name) {
+  const detail::template_variables variables = detail::variables_of(resource.uri);
+  return resource.is_template &&
+         std::ranges::find(variables.names, name) != variables.names.end();
+}
+
+// Why the completion providers of a prompt or a resource name what it does not
+// have, or empty when they do not.
+template <typename Bound, typename Has>
+[[nodiscard]] std::string
+unknown_completion(const Bound& bound, const Has has, const std::string_view kind,
+                   const std::string_view name, const std::string_view part) {
+  for (const auto& [argument, provider] : bound.completions) {
+    if (provider && !has(bound, argument)) {
+      return join(
+          {kind, " \"", name, "\" has no ", part, " \"", argument, "\" to complete"});
+    }
+  }
+  return {};
+}
+
 [[nodiscard]] std::string base64url(const std::string_view bytes) {
   std::string text = base64(bytes);
   while (!text.empty() && text.back() == '=') {
@@ -536,6 +569,47 @@ Server& Server::add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
   return *this;
 }
 
+Server& Server::complete_with(const PromptReference& prompt,
+                              const std::string_view argument,
+                              CompletionProvider provider) {
+  if (problem_.has_value()) {
+    return *this;
+  }
+  const auto found = std::ranges::find(prompts_, prompt.name, &BoundPrompt::name);
+  if (found == prompts_.end() || !has_argument(*found, argument)) {
+    problem_ = scrydantic::Error{};
+    problem_->message =
+        found == prompts_.end()
+            ? join({"completes() names no prompt \"", prompt.name, "\""})
+            : join({"completes() names no argument \"", argument, "\" of prompt \"",
+                    prompt.name, "\""});
+    return *this;
+  }
+  found->completions.insert_or_assign(std::string{argument}, std::move(provider));
+  return *this;
+}
+
+Server& Server::complete_with(const ResourceTemplateReference& resource,
+                              const std::string_view variable,
+                              CompletionProvider provider) {
+  if (problem_.has_value()) {
+    return *this;
+  }
+  const auto found = std::ranges::find(resources_, resource.uri, &BoundResource::uri);
+  const bool is_template = found != resources_.end() && found->is_template;
+  if (!is_template || !has_variable(*found, variable)) {
+    problem_ = scrydantic::Error{};
+    problem_->message =
+        !is_template
+            ? join({"completes() names no resource template \"", resource.uri, "\""})
+            : join({"completes() names no variable \"", variable,
+                    "\" of resource template \"", resource.uri, "\""});
+    return *this;
+  }
+  found->completions.insert_or_assign(std::string{variable}, std::move(provider));
+  return *this;
+}
+
 Server& Server::add(std::vector<BoundResource> resources) {
   if (problem_.has_value()) {
     return *this;
@@ -549,6 +623,13 @@ Server& Server::add(std::vector<BoundResource> resources) {
       problem_->message =
           taken ? join({"two resources have the URI \"", resource.uri, "\""})
                 : join({"resource \"", resource.uri, "\" has no handler"});
+      return *this;
+    }
+    if (std::string unknown = unknown_completion(resource, has_variable, "resource",
+                                                 resource.uri, "variable");
+        !unknown.empty()) {
+      problem_ = scrydantic::Error{};
+      problem_->message = std::move(unknown);
       return *this;
     }
     resources_.push_back(std::move(resource));
@@ -568,6 +649,13 @@ Server& Server::add(std::vector<BoundPrompt> prompts) {
       problem_ = scrydantic::Error{};
       problem_->message = taken ? join({"two prompts are named \"", prompt.name, "\""})
                                 : join({"prompt \"", prompt.name, "\" has no handler"});
+      return *this;
+    }
+    if (std::string unknown =
+            unknown_completion(prompt, has_argument, "prompt", prompt.name, "argument");
+        !unknown.empty()) {
+      problem_ = scrydantic::Error{};
+      problem_->message = std::move(unknown);
       return *this;
     }
     prompts_.push_back(std::move(prompt));
@@ -638,14 +726,14 @@ void Server::write_prompt_list() {
   prompt_list_ = std::move(text->text);
 }
 
-bool Server::completes() const noexcept {
+bool Server::offers_completion() const noexcept {
   return !prompts_.empty() ||
          std::ranges::any_of(resources_, &BoundResource::is_template);
 }
 
 wire::ServerCapabilities Server::capabilities(const bool handshake) const {
   wire::ServerCapabilities capabilities{};
-  if (completes()) {
+  if (offers_completion()) {
     capabilities.completions = wire::CompletionsCapability{};
   }
   if (!prompts_.empty()) {
@@ -1010,8 +1098,8 @@ std::optional<std::string> Connection::serve_feature(const Request& request,
   if (request.method == "prompts/get") {
     return get_prompt(request, notify);
   }
-  if (request.method == "completion/complete" && server_->completes()) {
-    return complete(request);
+  if (request.method == "completion/complete" && server_->offers_completion()) {
+    return complete(request, notify);
   }
   return std::nullopt;
 }
@@ -1584,48 +1672,139 @@ std::string Connection::get_prompt(const Request& request, const Notify& notify)
   return request.result(*result);
 }
 
-std::string Connection::complete(const Request& request) const {
+std::string Connection::complete(const Request& request, const Notify& notify) const {
   const std::optional<JsonView> ref = request.param("ref");
   const std::optional<JsonView> kind =
       is_object(ref) ? ref->find("type") : std::nullopt;
   const std::optional<std::string_view> type =
       kind.has_value() ? kind->string() : std::nullopt;
-  bool known = false;
+  // The providers of what the ref names, and how a log line names it.
+  const CompletionProviders* providers = nullptr;
+  std::string_view what;
+  std::string_view target;
   if (type == "ref/prompt") {
     const std::optional<JsonView> name = ref->find("name");
     const std::optional<std::string_view> text =
         name.has_value() ? name->string() : std::nullopt;
-    known = text.has_value() &&
-            std::ranges::find(server_->prompts_, *text, &BoundPrompt::name) !=
-                server_->prompts_.end();
+    const auto found = text.has_value() ? std::ranges::find(server_->prompts_, *text,
+                                                            &BoundPrompt::name)
+                                        : server_->prompts_.end();
+    if (found != server_->prompts_.end()) {
+      providers = &found->completions;
+      what = "prompt ";
+      target = found->name;
+    }
   } else if (type == "ref/resource") {
     const std::optional<JsonView> uri = ref->find("uri");
     const std::optional<std::string_view> text =
         uri.has_value() ? uri->string() : std::nullopt;
-    known = text.has_value() && std::ranges::any_of(server_->resources_,
-                                                    [&](const BoundResource& resource) {
-                                                      return resource.uri == *text;
-                                                    });
+    const auto found = text.has_value() ? std::ranges::find(server_->resources_, *text,
+                                                            &BoundResource::uri)
+                                        : server_->resources_.end();
+    if (found != server_->resources_.end()) {
+      providers = &found->completions;
+      what = "resource ";
+      target = found->uri;
+    }
   } else {
     return request.error(wire::invalid_params,
                          "Invalid params: ref must be a ref/prompt or a ref/resource");
   }
-  if (!known) {
+  if (providers == nullptr) {
     return request.error(
         wire::invalid_params,
         "Invalid params: ref names no prompt or resource of this server");
   }
-  // The server suggests no values of its own.
-  wire::CompleteResult reply{
-      .meta = std::nullopt,
-      .result_type = std::nullopt,
-      .completion = {.values = {}, .total = 0, .has_more = false}};
+
+  const std::optional<JsonView> argument = request.param("argument");
+  const std::optional<JsonView> name_value =
+      is_object(argument) ? argument->find("name") : std::nullopt;
+  const std::optional<JsonView> typed_value =
+      is_object(argument) ? argument->find("value") : std::nullopt;
+  const std::optional<std::string_view> name =
+      name_value.has_value() ? name_value->string() : std::nullopt;
+  const std::optional<std::string_view> typed =
+      typed_value.has_value() ? typed_value->string() : std::nullopt;
+  if (!name.has_value() || !typed.has_value()) {
+    return request.error(wire::invalid_params,
+                         "Invalid params: argument must have a name and a value that "
+                         "are strings");
+  }
+  CompletionRequest asked{.value = *typed, .arguments = {}};
+  const std::optional<JsonView> context = request.param("context");
+  const std::optional<JsonView> chosen =
+      is_object(context) ? context->find("arguments") : std::nullopt;
+  if (chosen.has_value() && chosen->kind() != JsonKind::null) {
+    bool strings = chosen->kind() == JsonKind::object;
+    for (std::size_t index = 0; strings && index < chosen->size(); ++index) {
+      const std::string_view key = chosen->key_at(index).value_or("");
+      const std::optional<JsonView> value = chosen->find(key);
+      const std::optional<std::string_view> text =
+          value.has_value() ? value->string() : std::nullopt;
+      strings = text.has_value();
+      if (strings) {
+        asked.arguments.insert_or_assign(std::string{key}, std::string{*text});
+      }
+    }
+    if (!strings) {
+      return request.error(wire::invalid_params,
+                           "Invalid params: context.arguments must be an object of "
+                           "strings");
+    }
+  }
+
+  // An argument without a provider is suggested nothing.
+  Completion completion{.values = {}, .total = 0, .has_more = false};
+  const auto provider = providers->find(*name);
+  if (provider != providers->end() && provider->second) {
+    Call call{};
+    const Context call_context = context_of(request, call, notify);
+    scrydantic::Result<Completion> provided;
+    try {
+      provided = provider->second(call_context, asked);
+    } catch (const std::exception& thrown) {
+      server_->log_line(join({"completion of ", what, target, " argument ", *name,
+                              " threw: ", thrown.what()}));
+      return request.internal_error();
+    } catch (...) {
+      server_->log_line(join({"completion of ", what, target, " argument ", *name,
+                              " threw an unknown exception"}));
+      return request.internal_error();
+    }
+    if (!provided) {
+      if (!provided.error().model_message.empty()) {
+        return request.error(
+            wire::invalid_params,
+            join({"Invalid params: ", provided.error().model_message}));
+      }
+      server_->log_line(join({"completion of ", what, target, " argument ", *name,
+                              " failed: ", provided.error().message}));
+      return request.internal_error();
+    }
+    completion = std::move(*provided);
+  }
+  // A total the provider did not know stays unknown.
+  if (completion.values.size() > most_completions) {
+    completion.values.resize(most_completions);
+    completion.has_more = true;
+  }
+
+  wire::CompleteResult reply{.meta = std::nullopt,
+                             .result_type = std::nullopt,
+                             .completion = {.values = std::move(completion.values),
+                                            .total = completion.total,
+                                            .has_more = completion.has_more}};
   if (request.modern) {
     reply.meta = server_->result_meta();
     reply.result_type = "complete";
   }
   const std::optional<std::string> result = encoded(reply);
-  return result.has_value() ? request.result(*result) : request.internal_error();
+  if (!result.has_value()) {
+    server_->log_line(join({"completion of ", what, target, " argument ", *name,
+                            " suggested text that is not UTF-8"}));
+    return request.internal_error();
+  }
+  return request.result(*result);
 }
 
 std::optional<std::string> Connection::listen(const Request& request,

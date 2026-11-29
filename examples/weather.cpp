@@ -27,6 +27,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace weather {
@@ -70,6 +71,18 @@ struct Forecast {
   return "archive of " + city + " is ready";
 }
 
+// Suggests the cities that have a forecast as a person types one: the
+// completion of each parameter that names it with mcp::completes.
+std::vector<std::string> city_names(const std::string_view typed) {
+  std::vector<std::string> found;
+  for (std::string& city : cities()) {
+    if (city.starts_with(typed)) {
+      found.push_back(std::move(city));
+    }
+  }
+  return found;
+}
+
 struct Alert {
   std::string kind;
   [[= mcp::description{"Hours from now"}]] std::int32_t in_hours{};
@@ -79,7 +92,7 @@ struct Alert {
 [[= mcp::resource{.uri = "weather://{city}/alerts",
                   .description = "Storm alerts for a city",
                   .mime_type = "application/json"}]] mcp::Result<std::vector<Alert>>
-    alerts(std::string city) {
+    alerts([[= mcp::completes{city_names}]] std::string city) {
   if (city != "Lima" && city != "Oslo") {
     return mcp::fail("no alerts are kept for " + city);
   }
@@ -92,9 +105,10 @@ struct Alert {
   return "Forecasts are made up for the example.";
 }
 
-[[= mcp::prompt{"Plan a trip around the weather"}]] std::string
-    plan_trip([[= mcp::description{"Where to go"}]] std::string city,
-              [[= mcp::range{.min = 1, .max = 7}]] std::int32_t days = 3) {
+[[= mcp::prompt{"Plan a trip around the weather"}]] std::string plan_trip(
+    [[ = mcp::description{"Where to go"},
+       = mcp::completes{city_names} ]] std::string city,
+    [[= mcp::range{.min = 1, .max = 7}]] std::int32_t days = 3) {
   return "Plan " + std::to_string(days) + " days in " + city +
          ". Read the forecast first, and its alerts.";
 }
