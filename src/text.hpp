@@ -1,13 +1,11 @@
 // Small pieces of text handling that more than one part of the library needs:
-// ASCII case, HTTP tokens and whitespace, base64, log level names and messages
-// on one line. They live here once so that the copies cannot drift apart.
+// ASCII case, HTTP tokens and whitespace, base64 and messages on one line.
+// They live here once so that the copies cannot drift apart.
 #pragma once
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <mcp/context.hpp>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -134,20 +132,6 @@ from_base64_whole(std::string_view text) {
     return std::nullopt;
   }
   return bytes;
-}
-
-// The level a log level's name in the protocol names, such as `warning`, or
-// nothing for a name that is not one. Case counts.
-[[nodiscard]] inline std::optional<LogLevel>
-log_level_named(const std::string_view name) {
-  constexpr std::array<std::string_view, 8> names{
-      "debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"};
-  for (std::size_t level = 0; level < names.size(); ++level) {
-    if (names[level] == name) {
-      return static_cast<LogLevel>(level);
-    }
-  }
-  return std::nullopt;
 }
 
 // A message on one line, as a transport that ends each message with a line

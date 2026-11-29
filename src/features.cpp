@@ -292,7 +292,7 @@ std::optional<LogMessage> read_log(const std::string_view text,
   const std::optional<std::string_view> level =
       params.kind() == JsonKind::object ? text_of(params, "level") : std::nullopt;
   const std::optional<LogLevel> severity =
-      level.has_value() ? text::log_level_named(*level) : std::nullopt;
+      level.has_value() ? scrydantic::enumerator_named<LogLevel>(*level) : std::nullopt;
   const std::optional<std::string_view> data = verbatim::member(text, "data");
   if (!severity.has_value() || !params.find("data").has_value() || !data.has_value()) {
     return std::nullopt;

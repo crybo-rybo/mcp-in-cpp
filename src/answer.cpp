@@ -85,12 +85,12 @@ using scrydantic::JsonView;
   const std::string which = join({"message ", std::to_string(index)});
   const std::optional<JsonView> role =
       message.kind() == JsonKind::object ? message.find("role") : std::nullopt;
-  const std::optional<std::string_view> spelled =
-      role.has_value() ? role->string() : std::nullopt;
-  if (spelled != "user" && spelled != "assistant") {
+  const std::optional<Role> speaker =
+      role.has_value() ? role->string().and_then(scrydantic::enumerator_named<Role>)
+                       : std::nullopt;
+  if (!speaker.has_value()) {
     return invalid(method, join({which, " needs a role of user or assistant"}));
   }
-  const Role speaker = spelled == "user" ? Role::user : Role::assistant;
   const std::optional<JsonView> content = message.find("content");
   if (!content.has_value() ||
       (content->kind() != JsonKind::object && content->kind() != JsonKind::array)) {
@@ -105,7 +105,7 @@ using scrydantic::JsonView;
       return invalid(method, join({which, " has content this client cannot read: ",
                                    decoded.error().message}));
     }
-    messages.push_back(PromptMessage{.role = speaker, .content = std::move(*decoded)});
+    messages.push_back(PromptMessage{.role = *speaker, .content = std::move(*decoded)});
   }
   return {};
 }

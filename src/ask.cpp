@@ -74,10 +74,9 @@ Result<scrydantic::Json> ask(const Context& context, const Need need,
   if (!can_ask(context, need)) {
     constexpr std::string_view required[] = {R"({"elicitation":{"form":{}}})",
                                              R"({"sampling":{}})", R"({"roots":{}})"};
-    constexpr std::string_view what[] = {"elicitation", "sampling", "roots"};
     inquiry->missing = std::string{required[static_cast<std::size_t>(need)]};
     return scrydantic::fail("the client did not declare the " +
-                            std::string{what[static_cast<std::size_t>(need)]} +
+                            std::string{scrydantic::enumerator_name(need)} +
                             " capability");
   }
   if (inquiry->modern) {

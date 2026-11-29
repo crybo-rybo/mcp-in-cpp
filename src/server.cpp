@@ -1,7 +1,6 @@
 #include "inquiry.hpp"
 #include "jsonrpc.hpp"
 #include "sha256.hpp"
-#include "text.hpp"
 #include "wire.hpp"
 
 #include <algorithm>
@@ -16,6 +15,7 @@
 #include <iostream>
 #include <iterator>
 #include <mcp/ask.hpp>
+#include <mcp/context.hpp>
 #include <mcp/server.hpp>
 #include <memory>
 #include <mutex>
@@ -1086,7 +1086,7 @@ std::optional<std::string> Connection::dispatch(Request& request,
     request.modern = true;
     if (const std::optional<JsonView> level = meta->find(log_level_key)) {
       const std::optional<LogLevel> parsed =
-          level->string().and_then(text::log_level_named);
+          level->string().and_then(scrydantic::enumerator_named<LogLevel>);
       if (!parsed.has_value()) {
         return request.error(wire::invalid_params,
                              join({"Invalid params: _meta[\"", log_level_key,
@@ -1180,8 +1180,9 @@ std::string Connection::subscribe(const Request& request, const bool subscribing
 std::string Connection::set_log_level(const Request& request) {
   const std::optional<JsonView> level = request.param("level");
   const std::optional<LogLevel> parsed =
-      level.has_value() ? level->string().and_then(text::log_level_named)
-                        : std::nullopt;
+      level.has_value()
+          ? level->string().and_then(scrydantic::enumerator_named<LogLevel>)
+          : std::nullopt;
   if (!parsed.has_value()) {
     return request.error(
         wire::invalid_params,

@@ -857,8 +857,11 @@ TEST_CASE("each log message reaches the handler as the server wrote it") {
         // client passes on what it is sent.
         R"({"data":[1,2],"level":"debug","logger":7})",
         // Not log messages.
-        R"({"level":"loud","data":1})", R"({"level":"info"})", R"({"data":1})",
-        R"("info")", R"({"level":3,"data":1})"}) {
+        R"({"level":"loud","data":1})", R"({"level":"Warning","data":1})",
+        R"({"level":"DEBUG","data":1})", R"({"level":"warn","data":1})",
+        R"({"level":"debug ","data":1})", R"({"level":"","data":1})",
+        R"({"level":"info"})", R"({"data":1})", R"("info")",
+        R"({"level":3,"data":1})"}) {
     opened.script->deliver(log_message(params));
   }
   opened.script->deliver(R"({"jsonrpc":"2.0","method":"notifications/message"})");
