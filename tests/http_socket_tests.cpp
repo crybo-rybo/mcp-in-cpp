@@ -143,6 +143,8 @@ public:
     return "http://127.0.0.1:" + std::to_string(port_) + "/mcp";
   }
 
+  [[nodiscard]] int port() const { return port_; }
+
   [[nodiscard]] const mcp::Server& server() const { return server_; }
 
 private:
@@ -392,6 +394,54 @@ TEST_CASE("a handshake client hears the session's stream over HTTP") {
   const auto before = std::chrono::steady_clock::now();
   client.reset();
   CHECK(std::chrono::steady_clock::now() - before < 2s);
+}
+
+TEST_CASE("a subscription's updates come over a socket until the client closes it") {
+  Served served;
+  httplib::Client http{"127.0.0.1", served.port()};
+  const httplib::Headers headers{
+      {"Accept", "application/json, text/event-stream"},
+      {"MCP-Protocol-Version", "2026-07-28"},
+      {"Mcp-Method", "subscriptions/listen"},
+  };
+  const std::string body =
+      R"({"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{)"
+      R"("_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",)"
+      R"("io.modelcontextprotocol/clientCapabilities":{}},)"
+      R"("notifications":{"resourceSubscriptions":["zoo://feed"]}}})";
+
+  std::mutex mutex;
+  std::condition_variable changed;
+  std::string received;
+  bool closing = false;
+  const auto wait_for = [&](const std::string_view text) {
+    std::unique_lock lock{mutex};
+    return changed.wait_for(lock, patience,
+                            [&] { return received.find(text) != std::string::npos; });
+  };
+  std::jthread reading{[&] {
+    http.Post("/mcp", headers, body, "application/json",
+              [&](const char* data, const std::size_t size) {
+                const std::scoped_lock lock{mutex};
+                received.append(data, size);
+                changed.notify_all();
+                return !closing;
+              });
+  }};
+  REQUIRE(wait_for("notifications/subscriptions/acknowledged"));
+  served.server().resource_updated("zoo://feed");
+  REQUIRE(wait_for(R"("io.modelcontextprotocol/subscriptionId":1},)"
+                   R"("uri":"zoo://feed"})"));
+
+  // The client closes the stream when it next reads, which ends the
+  // subscription on the server.
+  {
+    const std::scoped_lock lock{mutex};
+    closing = true;
+  }
+  served.server().resource_updated("zoo://feed");
+  reading.join();
+  served.stop();
 }
 
 TEST_CASE("a server that goes away fails the calls, and closing does not wait for it") {

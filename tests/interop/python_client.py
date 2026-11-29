@@ -8,7 +8,8 @@ default (a `server/discover` probe, then the 2026-07-28 revision), with the
 `initialize` handshake of the earlier revisions, and pinned to 2026-07-28
 without a probe. Each time it lists the tools and calls them, completes the
 arguments of a prompt and a template, and checks what the client made of every
-answer. It needs `pip install mcp` (2.3 or newer), and exits non-zero on the
+answer, and under 2026-07-28 it subscribes to a resource and waits for its
+update. It needs `pip install mcp` (2.3 or newer), and exits non-zero on the
 first difference.
 """
 
@@ -21,6 +22,7 @@ import time
 import anyio
 
 from mcp import Client, StdioServerParameters, types
+from mcp.client.subscriptions import ResourceUpdated
 from mcp.shared.exceptions import MCPError
 
 
@@ -80,7 +82,7 @@ async def exercise(
         check(
             f"{tag} tool names",
             list(tools),
-            ["forecast", "cities", "download_archive", "watch", "set_home"],
+            ["forecast", "cities", "download_archive", "watch", "set_home", "refresh_alerts"],
         )
         check(
             f"{tag} forecast description",
@@ -90,7 +92,14 @@ async def exercise(
         check(
             f"{tag} tool titles",
             [tool.title for tool in tools.values()],
-            ["Forecast", "Cities", "Download archive", "Watch for storms", "Set home city"],
+            [
+                "Forecast",
+                "Cities",
+                "Download archive",
+                "Watch for storms",
+                "Set home city",
+                "Refresh alerts",
+            ],
         )
         # The hints a tool gives, in the order read-only, destructive,
         # idempotent, open world; one it does not give is None.
@@ -112,6 +121,7 @@ async def exercise(
                 "download_archive": (None, None, True, None),
                 "watch": (True, None, None, None),
                 "set_home": (None, None, True, False),
+                "refresh_alerts": (None, None, True, None),
             },
         )
         check(
@@ -232,6 +242,36 @@ async def exercise(
             check(f"{tag} a resource the function refuses", error.error.message, "no alerts are kept for Rome")
         else:
             raise SystemExit(f"FAIL {tag} a refused resource did not raise")
+
+        if not pinned:
+            resources_capability = client.server_capabilities.resources
+            check(
+                f"{tag} the server takes resource subscriptions",
+                resources_capability and resources_capability.subscribe,
+                True,
+            )
+        if modern:
+            # A subscription watches the resources the server has, and is told
+            # when one of them changes, and of no other.
+            async with client.listen(
+                resource_subscriptions=["weather://Oslo/alerts", "weather://nowhere"]
+            ) as subscription:
+                check(
+                    f"{tag} a subscription's resources",
+                    subscription.honored.resource_subscriptions,
+                    ["weather://Oslo/alerts"],
+                )
+                await client.call_tool("refresh_alerts", {"city": "Lima"})
+                await client.call_tool("refresh_alerts", {"city": "Oslo"})
+                with anyio.fail_after(10):
+                    event = await anext(subscription)
+                check(f"{tag} a subscription's update", event, ResourceUpdated(uri="weather://Oslo/alerts"))
+            result = await client.call_tool("refresh_alerts", {"city": "Oslo"})
+            check(
+                f"{tag} served after a subscription ends",
+                result.content[0].text,
+                "the alerts for Oslo are up to date",
+            )
 
         prompts = (await client.list_prompts()).prompts
         check(

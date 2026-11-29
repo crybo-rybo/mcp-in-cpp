@@ -77,6 +77,9 @@ void Dispatcher::finish() {
   }
   ready_.notify_all();
   workers_.clear();
+  // The subscriptions still open end with the workers, so that nothing is
+  // written once this returns.
+  cancel_all();
 }
 
 void Dispatcher::reply(const std::optional<std::string>& response) const {
@@ -94,9 +97,18 @@ void Dispatcher::cancel(const std::optional<JsonView>& params) {
     return;
   }
   // A request that is not known has been answered already, or never came.
-  const std::scoped_lock lock{mutex_};
-  if (const auto found = running_.find(id->to_json().text); found != running_.end()) {
-    found->second->stop.request_stop();
+  std::shared_ptr<Job> job;
+  {
+    const std::scoped_lock lock{mutex_};
+    if (const auto found = running_.find(id->to_json().text); found != running_.end()) {
+      job = std::move(found->second);
+      running_.erase(found);
+    }
+  }
+  // Stopped with the lock released, since stopping a subscription waits for
+  // an update that is being written to it.
+  if (job != nullptr) {
+    job->stop.request_stop();
   }
 }
 
@@ -113,6 +125,7 @@ void Dispatcher::work() {
       queue_.pop_front();
     }
     const std::stop_token stop = job->stop.get_token();
+    bool open = false;
     if (!stop.stop_requested()) {
       // Nothing of a cancelled call is written, its progress included.
       const Notify notify = [this, stop](const std::string_view message) {
@@ -125,8 +138,13 @@ void Dispatcher::work() {
       if (!stop.stop_requested()) {
         reply(response);
       }
+      // A request answered with nothing is a subscription, which stays open
+      // until the client cancels it.
+      open = !response.has_value() && !stop.stop_requested();
     }
-    forget(*job);
+    if (!open) {
+      forget(*job);
+    }
   }
 }
 

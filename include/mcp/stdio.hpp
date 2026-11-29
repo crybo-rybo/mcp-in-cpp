@@ -27,8 +27,10 @@ struct StdioOptions {
 /// not hold up the rest, and responses may be written in a different order from
 /// the requests. A `notifications/cancelled` stops the call it names, through
 /// Context::stop, whether it is running or still waiting; a cancelled call gets
-/// no response. When the input ends, the requests already read are answered
-/// before this returns.
+/// no response. A `subscriptions/listen` stream stays open without holding a
+/// worker, and its updates are written between the other lines until the
+/// client cancels it the same way. When the input ends, the requests already
+/// read are answered before this returns, and the streams end.
 /// @param server The server to serve. If its status() has failed, the error is
 /// written to its log and nothing is read.
 /// @param in Where the client's messages come from.

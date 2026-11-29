@@ -69,6 +69,12 @@ public:
     return starts > 0;
   }
 
+  // Whether the body holds `text` yet.
+  [[nodiscard]] bool wrote(const std::string_view text) const {
+    const std::scoped_lock lock{*mutex_};
+    return body.find(text) != std::string::npos;
+  }
+
   [[nodiscard]] std::optional<std::string> header(const std::string_view name) const {
     for (const mcp::HttpHeader& header : headers) {
       if (header.name == name) {
@@ -483,6 +489,135 @@ TEST_CASE("ending a session ends its GET stream") {
   // The stream returns without waiting for its next keepalive.
   streaming.join();
   CHECK(stream.body == ": keepalive\r\n\r\n");
+}
+
+namespace {
+
+const std::string watch_request =
+    modern("7", "subscriptions/listen",
+           R"("notifications":{"resourceSubscriptions":["test://watched"]})");
+
+const std::string watch_acknowledged =
+    "event: message\r\ndata: "
+    R"({"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged",)"
+    R"("params":{"_meta":{"io.modelcontextprotocol/subscriptionId":7},)"
+    R"("notifications":{"resourceSubscriptions":["test://watched"]}}})"
+    "\r\n\r\n";
+
+// A response whose first write waits until the test lets it go, as a write to
+// a client that reads nothing does.
+class Stalled final : public mcp::HttpResponse {
+public:
+  void start(const int /*status*/,
+             const std::span<const mcp::HttpHeader> /*headers*/) override {}
+
+  bool write(const std::string_view data) override {
+    std::unique_lock lock{mutex_};
+    writing_ = true;
+    changed_.notify_all();
+    changed_.wait(lock, [this] { return released_; });
+    body_ += data;
+    return true;
+  }
+
+  void wait_for_write() {
+    std::unique_lock lock{mutex_};
+    changed_.wait(lock, [this] { return writing_; });
+  }
+
+  void release() {
+    const std::scoped_lock lock{mutex_};
+    released_ = true;
+    changed_.notify_all();
+  }
+
+  [[nodiscard]] std::string body() {
+    const std::scoped_lock lock{mutex_};
+    return body_;
+  }
+
+private:
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  bool writing_{};
+  bool released_{};
+  std::string body_;
+};
+
+} // namespace
+
+TEST_CASE("a subscription's stream carries the updates of what it watches until the "
+          "client goes") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^watched>();
+  mcp::HttpEndpoint endpoint{server, {.keepalive = std::chrono::seconds{30}}};
+  std::stop_source gone;
+  Recorded stream;
+  std::jthread streaming{[&] {
+    endpoint.handle({.method = "POST",
+                     .headers = modern_headers("subscriptions/listen"),
+                     .body = watch_request},
+                    stream, gone.get_token());
+  }};
+  while (!stream.started()) {
+    std::this_thread::yield();
+  }
+  server.resource_updated("test://elsewhere");
+  server.resource_updated("test://watched");
+  while (!stream.wrote("resources/updated")) {
+    std::this_thread::yield();
+  }
+  gone.request_stop();
+  streaming.join();
+  server.resource_updated("test://watched");
+
+  CHECK(stream.status == 200);
+  CHECK(stream.header("Content-Type") == "text/event-stream");
+  CHECK(stream.body ==
+        watch_acknowledged +
+            "event: message\r\ndata: "
+            R"({"jsonrpc":"2.0","method":"notifications/resources/updated",)"
+            R"("params":{"_meta":{"io.modelcontextprotocol/subscriptionId":7},)"
+            R"("uri":"test://watched"}})"
+            "\r\n\r\n");
+}
+
+TEST_CASE("a subscription's stream ends when its client falls too far behind") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^watched>();
+  mcp::HttpEndpoint endpoint{server, {.keepalive = std::chrono::seconds{30}}};
+  Stalled stream;
+  std::jthread streaming{[&] {
+    endpoint.handle({.method = "POST",
+                     .headers = modern_headers("subscriptions/listen"),
+                     .body = watch_request},
+                    stream);
+  }};
+  // The acknowledgment is being written while more updates come than are kept
+  // for the client.
+  stream.wait_for_write();
+  for (int update = 0; update < 1025; ++update) {
+    server.resource_updated("test://watched");
+  }
+  stream.release();
+  streaming.join();
+  CHECK(stream.body() == watch_acknowledged);
+}
+
+TEST_CASE("a subscription that cannot open is answered with JSON") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^watched>();
+  mcp::HttpEndpoint endpoint{server};
+  const Recorded refused =
+      post(endpoint, modern_headers("subscriptions/listen"),
+           modern("8", "subscriptions/listen",
+                  R"("notifications":{"resourceSubscriptions":"test://watched"})"));
+  CHECK(refused.status == 200);
+  CHECK(refused.header("Content-Type") == "application/json");
+  CHECK(refused.body ==
+        support::error("8", -32602,
+                       "Invalid params: notifications.resourceSubscriptions must be "
+                       "an array of strings"));
 }
 
 namespace asks_http {

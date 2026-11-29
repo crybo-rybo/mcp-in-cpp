@@ -168,6 +168,21 @@ private:
   std::string city_;
 };
 
+// A toolbox: its tools are member functions, and it keeps what they share,
+// here the server, whose clients it tells of a change.
+struct Alerts {
+  const mcp::Server* server{};
+
+  [[
+    = mcp::tool{"Fetch the storm alerts for a city again"},
+    = mcp::tool_info{.title = "Refresh alerts", .idempotent = true}
+  ]] std::string refresh_alerts(std::string city) const {
+    // The clients that subscribed to the alerts read them again.
+    server->resource_updated("weather://" + city + "/alerts");
+    return "the alerts for " + city + " are up to date";
+  }
+};
+
 } // namespace weather
 
 int main(const int argc, const char* const argv[]) {
@@ -175,6 +190,8 @@ int main(const int argc, const char* const argv[]) {
   server.instructions("Forecasts for a few cities. Call cities first.");
   server.add<^^weather>();
   server.add(std::make_shared<weather::Home>());
+  server.add(
+      std::make_shared<const weather::Alerts>(weather::Alerts{.server = &server}));
   if (argc < 3 || std::string_view{argv[1]} != "--http") {
     return mcp::serve_stdio(server);
   }

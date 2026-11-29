@@ -158,8 +158,9 @@ auto client = mcp::connect("http://127.0.0.1:8000/mcp", http,
   `mcp::fail("...")`. `mcp::tool_info` gives a tool a display title and the
   hints (read-only, destructive, idempotent, open-world) a host reads to decide
   whether to ask before a call; `Server::annotate` does the same at run time.
-  Resources support fixed URIs, `{var}` / `{+path}` URI templates, and
-  handshake subscriptions (`Server::resource_updated`).
+  Resources support fixed URIs, `{var}` / `{+path}` URI templates, and update
+  subscriptions in both eras (`subscriptions/listen` or `resources/subscribe`),
+  which `Server::resource_updated` notifies.
 - **Completion** — `[[= mcp::completes{city_names}]]` on a prompt or
   resource-template parameter names a function (or a toolbox member,
   `&Library::genres`) that suggests values as a person types, given the other
@@ -183,8 +184,7 @@ Tools run concurrently, so they must be safe to call side by side:
 server that handles requests on several threads calls the endpoint from each.
 
 **Not yet implemented:** OAuth authorization flows, client-side change
-subscriptions, `2026-07-28` push notifications on `subscriptions/listen`, URL
-elicitation, and `mcp::launch` on Windows.
+subscriptions, URL elicitation, and `mcp::launch` on Windows.
 
 ## Requirements
 

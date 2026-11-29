@@ -228,12 +228,13 @@ TEST_CASE("a toolbox binds its tools, resources and prompts in declaration order
   mcp::Connection connection{server};
   // A member takes an mcp::Logger, so the server offers logging.
   CHECK(connection.handle(modern("1", "server/discover")) ==
-        modern_result("1",
-                      R"("cacheScope":"public","capabilities":{"completions":{},)"
-                      R"("logging":{},"prompts":{},"resources":{},"tools":{}},)"
-                      R"("resultType":"complete",)"
-                      R"("supportedVersions":["2026-07-28","2025-11-25","2025-06-18"],)"
-                      R"("ttlMs":0)"));
+        modern_result(
+            "1",
+            R"("cacheScope":"public","capabilities":{"completions":{},)"
+            R"("logging":{},"prompts":{},"resources":{"subscribe":true},"tools":{}},)"
+            R"("resultType":"complete",)"
+            R"("supportedVersions":["2026-07-28","2025-11-25","2025-06-18"],)"
+            R"("ttlMs":0)"));
   CHECK(connection.handle(modern("2", "resources/list")) ==
         modern_result(
             "2", R"("cacheScope":"public","resources":[{"description":"Every title",)"
@@ -373,11 +374,12 @@ TEST_CASE("a toolbox with no tools offers its resources and prompts") {
   mcp::Connection connection{server};
 
   CHECK(connection.handle(modern("1", "server/discover")) ==
-        modern_result("1",
-                      R"("cacheScope":"public","capabilities":{"completions":{},)"
-                      R"("prompts":{},"resources":{}},"resultType":"complete",)"
-                      R"("supportedVersions":["2026-07-28","2025-11-25","2025-06-18"],)"
-                      R"("ttlMs":0)"));
+        modern_result(
+            "1",
+            R"("cacheScope":"public","capabilities":{"completions":{},)"
+            R"("prompts":{},"resources":{"subscribe":true}},"resultType":"complete",)"
+            R"("supportedVersions":["2026-07-28","2025-11-25","2025-06-18"],)"
+            R"("ttlMs":0)"));
   CHECK(connection.handle(
             modern("2", "resources/read", R"("uri":"catalog://items/4/a/b")")) ==
         read_result("2", R"({"mimeType":"text/plain","text":"Ada:5:a/b",)"

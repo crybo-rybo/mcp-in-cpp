@@ -3,16 +3,19 @@
 #include "sha256.hpp"
 #include "wire.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <mcp/ask.hpp>
 #include <mcp/server.hpp>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -20,6 +23,8 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -230,8 +235,27 @@ abilities_in(const std::optional<JsonView>& capabilities) {
           .roots = capabilities->find("roots").has_value()};
 }
 
-// How many resources one session may subscribe to.
+// How many resources one session, or one subscriptions/listen stream, may
+// subscribe to.
 constexpr std::size_t most_subscriptions = 1024;
+
+// How many subscriptions/listen streams one connection keeps open at once.
+constexpr std::size_t most_listeners = 1024;
+
+// Marks the thread that sends to a connection's listeners while it holds their
+// lock, for as long as it does.
+class Sending {
+public:
+  explicit Sending(std::atomic<std::thread::id>& sender) noexcept : sender_{&sender} {
+    sender_->store(std::this_thread::get_id());
+  }
+  ~Sending() { sender_->store(std::thread::id{}); }
+  Sending(const Sending&) = delete;
+  Sending& operator=(const Sending&) = delete;
+
+private:
+  std::atomic<std::thread::id>* sender_;
+};
 
 // The resource a URI names: one of that URI, or else the first template it
 // matches, whose variables then go to `variables`.
@@ -423,6 +447,21 @@ struct Connection::Waiting {
   std::optional<std::string> response;
 };
 
+// An open subscriptions/listen stream.
+struct Connection::Listener {
+  // The id of the request that opened it, as JSON text: the subscription's id.
+  std::string id;
+  // The URIs whose updates it is sent.
+  std::unordered_set<std::string> uris;
+  Notify notify;
+  std::stop_token stop;
+  // Whether it has ended, after which it is sent nothing. It is set with the
+  // connection's listen_mutex_ held.
+  bool ended{};
+  // Ends it when its request stops.
+  std::optional<std::stop_callback<std::function<void()>>> on_stop;
+};
+
 namespace detail {
 
 struct Registry {
@@ -458,11 +497,46 @@ Connection::Connection(const Server& server) : server_{&server} {
 }
 
 Connection::~Connection() {
-  const std::scoped_lock lock{server_->registry_->mutex};
-  std::erase(server_->registry_->connections, this);
+  {
+    const std::scoped_lock lock{server_->registry_->mutex};
+    std::erase(server_->registry_->connections, this);
+  }
+  end_listeners();
 }
 
-void Connection::client_gone() { gone_.request_stop(); }
+void Connection::client_gone() {
+  gone_.request_stop();
+  end_listeners();
+}
+
+void Connection::end_listeners() const {
+  std::vector<std::unique_ptr<Listener>> ended;
+  {
+    const std::scoped_lock lock{listen_mutex_};
+    for (const std::unique_ptr<Listener>& listener : listeners_) {
+      listener->ended = true;
+    }
+    ended.swap(listeners_);
+  }
+  // They are destroyed with the lock released: a stop that is ending one at
+  // this moment needs the lock, and its destruction waits for that stop.
+}
+
+void Connection::unlisten(Listener& listener) const {
+  if (sender_.load() == std::this_thread::get_id()) {
+    // The stream's own sink stopped it while this thread sent to it, with the
+    // lock held. The sink is still running, so it stays until the stream is
+    // dropped.
+    listener.ended = true;
+    return;
+  }
+  Notify sink;
+  {
+    const std::scoped_lock lock{listen_mutex_};
+    listener.ended = true;
+    sink.swap(listener.notify);
+  }
+}
 
 void Connection::push_to(Notify sink) {
   const std::scoped_lock lock{push_mutex_};
@@ -470,13 +544,47 @@ void Connection::push_to(Notify sink) {
 }
 
 void Connection::resource_updated(const std::string_view uri) const {
-  const std::scoped_lock lock{push_mutex_};
-  if (!push_ || !subscriptions_.contains(std::string{uri})) {
+  {
+    const std::scoped_lock lock{push_mutex_};
+    if (push_ && subscriptions_.contains(std::string{uri})) {
+      push_(notification_message(
+          "notifications/resources/updated",
+          join({R"({"uri":)", scrydantic::escape_json_string(uri), "}"})));
+    }
+  }
+
+  const std::scoped_lock lock{listen_mutex_};
+  if (listeners_.empty()) {
     return;
   }
-  push_(notification_message(
-      "notifications/resources/updated",
-      join({R"({"uri":)", scrydantic::escape_json_string(uri), "}"})));
+  const std::string key{uri};
+  {
+    const Sending sending{sender_};
+    for (const std::unique_ptr<Listener>& listener : listeners_) {
+      if (listener->ended || listener->stop.stop_requested() ||
+          !listener->uris.contains(key)) {
+        continue;
+      }
+      // A sink that fails does not keep the update from the others.
+      try {
+        const std::optional<std::string> params = encoded(wire::ResourceUpdated{
+            .meta = {.subscription_id = Json{.text = listener->id}}, .uri = key});
+        if (params.has_value()) {
+          listener->notify(
+              notification_message("notifications/resources/updated", *params));
+        }
+      } catch (const std::exception& thrown) {
+        server_->log_line(join({"a subscription's update failed: ", thrown.what()}));
+      } catch (...) {
+        server_->log_line("a subscription's update failed: an unknown exception");
+      }
+    }
+  }
+  // The streams that ended are dropped. A stop that ended one has let go of
+  // the lock by now, so dropping it waits on nothing that needs the lock.
+  std::erase_if(listeners_, [](const std::unique_ptr<Listener>& listener) {
+    return listener->ended;
+  });
 }
 
 void Server::fail(std::string message) {
@@ -731,7 +839,7 @@ bool Server::offers_completion() const noexcept {
          std::ranges::any_of(resources_, &BoundResource::is_template);
 }
 
-wire::ServerCapabilities Server::capabilities(const bool handshake) const {
+wire::ServerCapabilities Server::capabilities() const {
   wire::ServerCapabilities capabilities{};
   if (offers_completion()) {
     capabilities.completions = wire::CompletionsCapability{};
@@ -743,10 +851,10 @@ wire::ServerCapabilities Server::capabilities(const bool handshake) const {
     capabilities.logging = wire::LoggingCapability{};
   }
   if (!resources_.empty()) {
-    // A session can subscribe to a resource; 2026-07-28 would deliver updates
-    // on subscriptions/listen, which does not carry them yet.
-    capabilities.resources = wire::ResourcesCapability{
-        .subscribe = handshake ? std::optional<bool>{true} : std::nullopt};
+    // A client can subscribe to a resource: with resources/subscribe in a
+    // session, and with resourceSubscriptions on subscriptions/listen under
+    // 2026-07-28.
+    capabilities.resources = wire::ResourcesCapability{.subscribe = true};
   }
   // A server with nothing else still says that it has tools, if none yet.
   if (!tools_.tools().empty() || (resources_.empty() && prompts_.empty())) {
@@ -1119,7 +1227,7 @@ std::string Connection::initialize(const Request& request) {
       known != nullptr ? *known : legacy_protocol_versions[0];
   const std::optional<std::string> result = encoded(wire::InitializeResult{
       .protocol_version = std::string{chosen},
-      .capabilities = server_->capabilities(true),
+      .capabilities = server_->capabilities(),
       .server_info = {.name = server_->name_, .version = server_->version_},
       .instructions = server_->instructions_,
   });
@@ -1149,7 +1257,7 @@ std::string Connection::discover(const Request& request) const {
       .meta = {.server_info = {.name = server_->name_, .version = server_->version_}},
       .result_type = "complete",
       .supported_versions = supported_versions(),
-      .capabilities = server_->capabilities(false),
+      .capabilities = server_->capabilities(),
       .instructions = server_->instructions_,
       .ttl_ms = server_->list_ttl_.count(),
       .cache_scope = wire::CacheScope::public_,
@@ -1812,21 +1920,80 @@ std::string Connection::complete(const Request& request, const Notify& notify) c
 }
 
 std::optional<std::string> Connection::listen(const Request& request,
-                                              const Notify& notify) const {
-  if (!is_object(request.param("notifications"))) {
+                                              const Notify& notify) {
+  const std::optional<JsonView> filter = request.param("notifications");
+  if (!is_object(filter)) {
     return request.error(wire::invalid_params,
                          "Invalid params: notifications must be an object");
   }
-  // The tool list of a server does not change while it is served, so there is
-  // nothing to notify a client of. The stream opens, agrees to no notification
-  // type, and stays open until the client cancels it or the transport closes.
+  // The server's lists do not change while it is served, so it agrees to no
+  // listChanged type. Of the resources the client names, it agrees to those it
+  // has, as a session's resources/subscribe does, each once and in order.
+  auto listener = std::make_unique<Listener>();
+  listener->id = request.id;
+  std::vector<std::string> watched;
+  if (const std::optional<JsonView> uris = filter->find("resourceSubscriptions")) {
+    if (uris->kind() != JsonKind::array) {
+      return request.error(wire::invalid_params,
+                           "Invalid params: notifications.resourceSubscriptions must "
+                           "be an array of strings");
+    }
+    if (uris->size() > most_subscriptions) {
+      return request.error(
+          wire::invalid_params,
+          "Invalid params: a subscription watches at most 1024 resources");
+    }
+    for (std::size_t index = 0; index < uris->size(); ++index) {
+      const std::optional<std::string_view> uri =
+          uris->at(index).and_then(&JsonView::string);
+      if (!uri.has_value()) {
+        return request.error(wire::invalid_params,
+                             "Invalid params: notifications.resourceSubscriptions "
+                             "must be an array of strings");
+      }
+      if (find_resource(server_->resources_, *uri) != nullptr &&
+          listener->uris.emplace(*uri).second) {
+        watched.emplace_back(*uri);
+      }
+    }
+  }
   const std::optional<std::string> params = encoded(wire::SubscriptionAcknowledged{
-      .meta = {.subscription_id = Json{.text = request.id}}, .notifications = {}});
+      .meta = {.subscription_id = Json{.text = request.id}},
+      .notifications = {.resource_subscriptions =
+                            watched.empty() ? std::nullopt
+                                            : std::optional{std::move(watched)}}});
   if (!params.has_value()) {
     return request.internal_error();
   }
-  if (notify) {
+  if (!notify) {
+    // There is nowhere to send the stream.
+    return std::nullopt;
+  }
+
+  // The stream lasts until its request stops or the client is gone.
+  listener->notify = notify;
+  listener->stop = request.stop;
+  Listener* const opened = listener.get();
+  listener->on_stop.emplace(
+      request.stop, std::function<void()>{[this, opened] { unlisten(*opened); }});
+  const std::scoped_lock lock{listen_mutex_};
+  if (opened->ended || gone_.stop_requested()) {
+    return std::nullopt;
+  }
+  std::erase_if(listeners_,
+                [](const std::unique_ptr<Listener>& open) { return open->ended; });
+  if (listeners_.size() >= most_listeners) {
+    return request.error(wire::internal_error,
+                         "Internal error: at most 1024 subscriptions are open at once");
+  }
+  // The acknowledgment goes out with the lock held, so it comes before any
+  // update of the stream.
+  {
+    const Sending sending{sender_};
     notify(notification_message("notifications/subscriptions/acknowledged", *params));
+  }
+  if (!opened->ended) {
+    listeners_.push_back(std::move(listener));
   }
   return std::nullopt;
 }

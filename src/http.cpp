@@ -478,6 +478,7 @@ struct HttpEndpoint::State {
                     const JsonView& message, const std::string& id,
                     std::string_view method, std::string_view version,
                     std::stop_token stop);
+  void listen(const HttpRequest& request, Reply& reply, std::stop_source& gone);
 };
 
 HttpEndpoint::HttpEndpoint(const Server& server, HttpOptions options)
@@ -833,7 +834,45 @@ void HttpEndpoint::State::serve_modern(const HttpRequest& request, HttpResponse&
   std::stop_source gone;
   const std::stop_callback forward{stop, [&gone] { gone.request_stop(); }};
   Reply reply{out, accepts(request.header("Accept"), "text/event-stream"), gone};
+  if (method == "subscriptions/listen") {
+    listen(request, reply, gone);
+    return;
+  }
   const Notify notify = [&reply](const std::string_view text) { reply.event(text); };
+  const std::stop_token cancelled = gone.get_token();
+  const std::optional<std::string> response =
+      modern.handle(request.body, notify, cancelled);
+  if (response.has_value() && !cancelled.stop_requested()) {
+    reply.finish(status_of(*response, true), *response);
+  }
+}
+
+// A subscription's stream. Its messages are queued by whichever thread sends
+// them, and written by this one, which the host's response belongs to. It lasts
+// until the client goes. A client so far behind that its queue fills cannot
+// tell what it missed, so its stream ends there, and it listens again.
+void HttpEndpoint::State::listen(const HttpRequest& request, Reply& reply,
+                                 std::stop_source& gone) {
+  struct Queue {
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::deque<std::string> messages;
+    bool full{};
+  };
+  constexpr std::size_t most_queued = 1024;
+  // Shared with the sink, which the connection holds until the stream ends.
+  const auto queue = std::make_shared<Queue>();
+  const Notify notify = [queue](const std::string_view message) {
+    {
+      const std::scoped_lock lock{queue->mutex};
+      if (queue->messages.size() < most_queued) {
+        queue->messages.emplace_back(message);
+      } else {
+        queue->full = true;
+      }
+    }
+    queue->wake.notify_all();
+  };
   const std::stop_token cancelled = gone.get_token();
   const std::optional<std::string> response =
       modern.handle(request.body, notify, cancelled);
@@ -844,16 +883,29 @@ void HttpEndpoint::State::serve_modern(const HttpRequest& request, HttpResponse&
     return;
   }
 
-  // A subscription, which stays open until the client closes it.
-  std::mutex quiet;
-  std::condition_variable_any idle;
-  std::unique_lock lock{quiet};
-  while (!cancelled.stop_requested()) {
-    idle.wait_for(lock, cancelled, options.keepalive, [] { return false; });
-    if (cancelled.stop_requested() || !reply.comment()) {
-      break;
+  bool open = true;
+  while (open) {
+    std::deque<std::string> batch;
+    {
+      std::unique_lock lock{queue->mutex};
+      queue->wake.wait_for(lock, cancelled, options.keepalive, [&queue] {
+        return queue->full || !queue->messages.empty();
+      });
+      if (queue->full || cancelled.stop_requested()) {
+        break;
+      }
+      batch.swap(queue->messages);
     }
+    if (batch.empty()) {
+      open = reply.comment();
+    }
+    for (const std::string& message : batch) {
+      reply.event(message);
+    }
+    open = open && !cancelled.stop_requested();
   }
+  // The subscription ends with the stream, if the client has not ended it.
+  gone.request_stop();
 }
 
 } // namespace mcp

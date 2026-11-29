@@ -237,13 +237,24 @@ struct SubscriptionMeta {
   [[= name{"io.modelcontextprotocol/subscriptionId"}]] Json subscription_id;
 };
 
-struct NoNotifications {};
+// The notification types of a subscriptions/listen stream that the server
+// agrees to. Its lists do not change while it is served, so it agrees to no
+// `listChanged` type, only to the updates of its resources.
+struct[[ = rename_all{camel_case}, = skip_null ]] SubscriptionFilter {
+  std::optional<std::vector<std::string>> resource_subscriptions;
+};
 
-// The parameters of `notifications/subscriptions/acknowledged`. The server has
-// nothing to notify a client of yet, so it agrees to an empty set.
+// The parameters of `notifications/subscriptions/acknowledged`.
 struct SubscriptionAcknowledged {
   [[= name{"_meta"}]] SubscriptionMeta meta;
-  NoNotifications notifications;
+  SubscriptionFilter notifications;
+};
+
+// The parameters of `notifications/resources/updated` on a
+// subscriptions/listen stream.
+struct ResourceUpdated {
+  [[= name{"_meta"}]] SubscriptionMeta meta;
+  std::string uri;
 };
 
 // What a client sends.

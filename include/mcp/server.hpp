@@ -27,6 +27,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -402,10 +403,13 @@ public:
 
   /// Tells the clients that subscribed to a resource that it has changed.
   ///
-  /// A client of a handshake session subscribes with `resources/subscribe`,
-  /// and is sent `notifications/resources/updated` on the stream its transport
-  /// keeps for messages of no request: stdio's output, or the event stream of
-  /// a GET to the HTTP endpoint. It may be called from any thread.
+  /// Each is sent `notifications/resources/updated`. A client of 2026-07-28
+  /// subscribes by naming the URI in `resourceSubscriptions` of a
+  /// `subscriptions/listen` request, and is told on that request's stream. A
+  /// client of a handshake session subscribes with `resources/subscribe`, and
+  /// is told on the stream its transport keeps for messages of no request:
+  /// stdio's output, or the event stream of a GET to the HTTP endpoint. It may
+  /// be called from any thread.
   /// @param uri The resource's URI, as a client reads it.
   void resource_updated(std::string_view uri) const;
 
@@ -452,7 +456,7 @@ private:
   // resource template.
   [[nodiscard]] bool offers_completion() const noexcept;
   // The capabilities a client is told of in discovery, or in a handshake.
-  [[nodiscard]] wire::ServerCapabilities capabilities(bool handshake) const;
+  [[nodiscard]] wire::ServerCapabilities capabilities() const;
   // The `_meta` of every modern result.
   [[nodiscard]] wire::ResultMeta result_meta() const;
 
@@ -490,9 +494,10 @@ private:
 /// The protocol, for one client.
 ///
 /// A request that carries its protocol version in `_meta` is served under the
-/// modern revision, and nothing is remembered between two of them. An
-/// `initialize` request starts a legacy session instead, which lasts as long as
-/// the connection object. One connection serves both kinds.
+/// modern revision, and nothing is remembered between two of them but the
+/// `subscriptions/listen` streams that are open. An `initialize` request starts
+/// a legacy session instead, which lasts as long as the connection object. One
+/// connection serves both kinds.
 ///
 /// handle() may be called from several threads at once, so a transport can
 /// serve calls side by side. The server's tools then run side by side too.
@@ -507,17 +512,20 @@ public:
 
   /// Says that the client can no longer answer: its input ended, or its session
   /// did. A call that waits for the client's answer to a question gives up at
-  /// once, with an error the function returns, and no call asks again.
+  /// once, with an error the function returns, and no call asks again. Every
+  /// `subscriptions/listen` stream ends, and none opens after.
   void client_gone();
 
   /// Sets where the messages that belong to no request go: the updates of the
-  /// resources the client subscribed to. A transport with a stream for them
-  /// sets it, and an empty function clears it; until then they are dropped.
-  /// Once this returns, the sink that it replaced is not called again.
+  /// resources a handshake session subscribed to. A transport with a stream for
+  /// them sets it, and an empty function clears it; until then they are
+  /// dropped. Once this returns, the sink that it replaced is not called again.
   void push_to(Notify sink);
 
-  /// Sends `notifications/resources/updated` for `uri`, if the client of a
-  /// handshake session subscribed to it. Server::resource_updated calls this.
+  /// Sends `notifications/resources/updated` for `uri` to each open
+  /// `subscriptions/listen` stream that watches it, and to the client of a
+  /// handshake session that subscribed to it. Server::resource_updated calls
+  /// this.
   void resource_updated(std::string_view uri) const;
 
   /// Handles one JSON-RPC message.
@@ -527,9 +535,14 @@ public:
   /// @param message The message's text: one JSON value.
   /// @param notify Receives the notifications that belong to this request
   /// while it is handled. An empty function discards them. With several calls
-  /// in flight it is called from several threads.
+  /// in flight it is called from several threads. For `subscriptions/listen`
+  /// it receives the acknowledgment before handle() returns, then the stream's
+  /// updates, from whichever thread announces them, until `stop` stops or the
+  /// client is gone. Once the request_stop() that stops `stop` returns, it is
+  /// not called again.
   /// @param stop Stops when the client cancels this request or goes away. The
-  /// transport owns it, and a tool receives it as Context::stop.
+  /// transport owns it, and a tool receives it as Context::stop. It is what
+  /// ends a subscription.
   /// @return The response to send, or nothing where the protocol sends none: for
   /// a notification, for a response, and for a subscription, which stays open.
   /// A response to a request that was cancelled meanwhile is the transport's
@@ -549,8 +562,15 @@ private:
   [[nodiscard]] std::string list_tools(const Request& request) const;
   [[nodiscard]] std::string call_tool(const Request& request,
                                       const Notify& notify) const;
+  // Opens a subscriptions/listen stream.
   [[nodiscard]] std::optional<std::string> listen(const Request& request,
-                                                  const Notify& notify) const;
+                                                  const Notify& notify);
+  // An open subscriptions/listen stream.
+  struct Listener;
+  // Ends a stream, when the stop of its request is requested.
+  void unlisten(Listener& listener) const;
+  // Ends every stream.
+  void end_listeners() const;
   // Serves a method of resources, prompts, or completion, or returns nothing
   // for another method.
   [[nodiscard]] std::optional<std::string> serve_feature(const Request& request,
@@ -614,6 +634,11 @@ private:
   mutable std::mutex push_mutex_;
   Notify push_;
   std::unordered_set<std::string> subscriptions_;
+  // The open subscriptions/listen streams, and the thread that is sending to
+  // them while it holds the lock.
+  mutable std::mutex listen_mutex_;
+  mutable std::vector<std::unique_ptr<Listener>> listeners_;
+  mutable std::atomic<std::thread::id> sender_{};
 };
 
 } // namespace mcp
