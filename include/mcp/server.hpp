@@ -273,7 +273,7 @@ public:
       static_assert(problem.empty(), problem);
       constexpr std::string_view completes = detail::tool_completes_diagnostic(Entity);
       static_assert(completes.empty(), completes);
-      if constexpr (problem.empty()) {
+      if constexpr (problem.empty() && completes.empty()) {
         logs_ = logs_ || detail::takes_logger(Entity);
         if constexpr (detail::has_tools(Entity)) {
           static constexpr std::span<const detail::tool_facts> facts =
@@ -314,7 +314,7 @@ public:
     static_assert(info_problem.empty(), info_problem);
     constexpr std::string_view completes = detail::tool_completes_diagnostic(^^Toolbox);
     static_assert(completes.empty(), completes);
-    if constexpr (problem.empty() && info_problem.empty()) {
+    if constexpr (problem.empty() && info_problem.empty() && completes.empty()) {
       if (toolbox == nullptr) {
         fail("a toolbox is null");
         return *this;
