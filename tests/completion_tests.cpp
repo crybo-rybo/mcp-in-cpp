@@ -739,16 +739,31 @@ TEST_CASE("Server::completes sets a provider at run time") {
         std::vector<std::string>{"bake bread"});
 }
 
-TEST_CASE("Server::completes given a null function suggests nothing") {
+TEST_CASE("Server::completes given an empty provider or a null function suggests "
+          "nothing") {
   std::vector<std::string> log;
   mcp::Server server = trip_server(log);
   server.completes(mcp::PromptReference{"plan"}, "city",
                    static_cast<wrong::CityFunction*>(nullptr));
+  // An empty provider turns off the enumerators of a scoped enum.
+  server.completes(mcp::PromptReference{"plan"}, "season", mcp::CompletionProvider{});
+  server.completes(mcp::ResourceTemplateReference{"trip://{city}/{season}"}, "season",
+                   mcp::CompletionProvider{});
   REQUIRE(server.status());
   mcp::Connection connection{server};
 
   CHECK(connection.handle(complete_prompt("1", "plan", "city", "L")) ==
         completed("1", R"({"hasMore":false,"total":0,"values":[]})"));
+  CHECK(connection.handle(complete_prompt("2", "plan", "season", "s")) ==
+        completed("2", R"({"hasMore":false,"total":0,"values":[]})"));
+  CHECK(connection.handle(
+            modern("3", "completion/complete",
+                   R"("ref":{"type":"ref/resource","uri":"trip://{city}/{season}"},)"
+                   R"("argument":{"name":"season","value":"s"})")) ==
+        completed("3", R"({"hasMore":false,"total":0,"values":[]})"));
+  // What it did not set keeps its provider.
+  CHECK(connection.handle(complete_prompt("4", "schedule", "when", "s")) ==
+        completed("4", R"({"hasMore":false,"values":["2026-07-28","s"]})"));
 }
 
 TEST_CASE("Server::completes naming what is not there makes the server fail") {

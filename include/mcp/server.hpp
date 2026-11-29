@@ -353,6 +353,12 @@ public:
   ///                      [atlas](std::string_view typed) {
   ///                        return atlas->cities_starting(typed);
   ///                      });
+  ///
+  /// An empty mcp::CompletionProvider, or a null function pointer, suggests
+  /// nothing, which turns off the enumerators of a scoped enum. A generic
+  /// lambda, `[](const auto& request) {...}`, is given what has been typed, as
+  /// it can be called with a `std::string_view`; name the type of its
+  /// parameter.
   /// @param prompt The prompt.
   /// @param argument The argument's name.
   /// @param provider A function or a function object that takes and returns

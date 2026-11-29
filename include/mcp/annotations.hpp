@@ -86,7 +86,8 @@ struct prompt {
 
 /// Names what suggests values for a prompt's argument or a resource template's
 /// variable as a person types it, for `completion/complete`. It goes on the
-/// parameter.
+/// parameter: any of a prompt's, but of a resource's only one that its URI
+/// template names.
 ///
 ///     std::vector<std::string> city_names(std::string_view typed);
 ///
@@ -101,7 +102,10 @@ struct prompt {
 /// `std::vector<std::string>` of suggestions, the most fitting first, or an
 /// mcp::Completion for one that pages its own, or a Result of either, whose
 /// failure fails the request. The server filters nothing, but sends 100 values
-/// at most and says when there are more. Calls may run side by side.
+/// at most and says when there are more. Calls may run side by side. A generic
+/// lambda, `[](const auto& request) {...}`, can be called with a
+/// `std::string_view`, so it is given what has been typed; name the type of
+/// its parameter.
 ///
 /// Without a provider, a parameter of a scoped enum is suggested the
 /// enumerators that begin with what has been typed, ignoring case, and any
