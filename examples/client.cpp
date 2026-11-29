@@ -21,7 +21,7 @@ int main(const int argc, const char* const argv[]) {
     return 2;
   }
   const std::string_view tool_name{argv[1]};
-  const mcp::Json arguments{.text = argv[2]};
+  const std::string_view arguments{argv[2]};
   mcp::Command command{.command = argv[3], .arguments = {argv + 4, argv + argc}};
 
   // The server's own stderr shows here, and it is stopped when the client is

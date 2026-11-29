@@ -298,3 +298,105 @@ TEST_CASE("base64 spells every length of input") {
   CHECK(mcp::base64("foo") == "Zm9v");
   CHECK(mcp::base64("foobar") == "Zm9vYmFy");
 }
+
+namespace v05_features {
+
+struct[[= mcp::transparent]] Port {
+  [[= mcp::range{.min = 1, .max = 65535}]] std::uint16_t value{};
+};
+
+enum class[[= mcp::description{"Transport mode"}]] Mode : std::uint8_t { tcp, udp };
+
+struct[[= mcp::description{"Port range to scan"}]] Span {
+  Port low{.value = 1};
+  Port high{.value = 80};
+  Mode mode{Mode::tcp};
+
+  [[= mcp::validator]] mcp::Status ordered() const {
+    return low.value <= high.value ? mcp::Status{}
+                                   : mcp::fail("low must be at most high");
+  }
+};
+
+[[= mcp::tool{"Scan a port range"}]] inline mcp::Result<std::string>
+    scan(Span span, [[= mcp::format{"email"}]] std::string contact,
+         [[= mcp::deprecated]] bool legacy = false) {
+  if (legacy) {
+    return mcp::fail("legacy mode is no longer supported");
+  }
+  return contact + ":" + std::to_string(span.low.value) + "-" +
+         std::to_string(span.high.value);
+}
+
+} // namespace v05_features
+
+TEST_CASE("scrydantic 0.5 annotations and helpers work under mcp::") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^v05_features>();
+  mcp::Connection connection{server};
+
+  REQUIRE(server.tools().size() == 1);
+  const std::string& schema = server.tools()[0].input_schema.text;
+  CHECK(schema.find(R"("format":"email")") != std::string::npos);
+  CHECK(schema.find(R"("deprecated":true)") != std::string::npos);
+  CHECK(schema.find(R"("description":"Port range to scan")") != std::string::npos);
+  CHECK(schema.find(R"("description":"Transport mode")") != std::string::npos);
+  CHECK(schema.find(R"("maximum":65535,"minimum":1,"type":"integer")") !=
+        std::string::npos);
+
+  CHECK(connection.handle(
+            modern("1", "tools/call",
+                   R"("name":"scan","arguments":{"span":{"low":80,"high":443},)"
+                   R"("contact":"ops@example.com"})")) ==
+        called("1", text_content("ops@example.com:80-443", false),
+               R"("ops@example.com:80-443")"));
+
+  // Member validator rejection reaches the model as a tool error.
+  CHECK(connection.handle(
+            modern("2", "tools/call",
+                   R"("name":"scan","arguments":{"span":{"low":443,"high":80},)"
+                   R"("contact":"ops@example.com"})")) ==
+        called("2", text_content("$.span low must be at most high", true)));
+
+  // Transparent wrapper constraint runs at the wrapper's path.
+  CHECK(connection.handle(
+            modern("3", "tools/call",
+                   R"("name":"scan","arguments":{"span":{"low":0,"high":80},)"
+                   R"("contact":"ops@example.com"})")) ==
+        called("3", text_content("$.span.low must be at least 1", true)));
+
+  // mcp::fail() refusal reaches the model as a tool error.
+  CHECK(connection.handle(
+            modern("4", "tools/call",
+                   R"("name":"scan","arguments":{"span":{"low":80,"high":80},)"
+                   R"("contact":"ops@example.com","legacy":true})")) ==
+        called("4", text_content("legacy mode is no longer supported", true)));
+}
+
+namespace lenient_tools {
+
+[[= mcp::tool{"Add two integers"}]] inline std::int32_t add(std::int32_t a,
+                                                            std::int32_t b) {
+  return a + b;
+}
+
+struct Counter {
+  [[= mcp::tool{"Step by n"}]] std::int32_t step(std::int32_t n) const { return n + 1; }
+};
+
+} // namespace lenient_tools
+
+TEST_CASE("Server::add forwards DecodeOptions to tool argument decoding") {
+  constexpr mcp::DecodeOptions lenient{.coerce_scalars = true};
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^lenient_tools>(lenient);
+  server.add(std::make_shared<const lenient_tools::Counter>(), lenient);
+  mcp::Connection connection{server};
+
+  CHECK(connection.handle(modern("1", "tools/call",
+                                 R"("name":"add","arguments":{"a":"2","b":"3"})")) ==
+        called("1", text_content("5", false), "5"));
+  CHECK(connection.handle(
+            modern("2", "tools/call", R"("name":"step","arguments":{"n":"4"})")) ==
+        called("2", text_content("5", false), "5"));
+}

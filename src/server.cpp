@@ -91,11 +91,16 @@ constexpr std::chrono::seconds state_lifetime{600};
 }
 
 // What a requestState is bound to: the method and the request it answers.
+// Each field is length-prefixed so no value can collide across boundaries.
 [[nodiscard]] std::string state_binding(const std::string_view method,
                                         const std::string_view target,
                                         const std::string_view arguments) {
+  const std::string method_len = std::to_string(method.size());
+  const std::string target_len = std::to_string(target.size());
+  const std::string args_len = std::to_string(arguments.size());
   return base64url(
-      digest_text(crypto::sha256(join({method, "\n", target, "\n", arguments}))));
+      digest_text(crypto::sha256(join({method_len, ":", method, "\n", target_len, ":",
+                                       target, "\n", args_len, ":", arguments}))));
 }
 
 [[nodiscard]] std::int64_t unix_seconds() {
@@ -1268,8 +1273,7 @@ Result<std::string> Connection::ask_client(const std::string_view method,
                                            const Notify& notify,
                                            const std::stop_token& stop) const {
   if (!notify || gone_.stop_requested()) {
-    return std::unexpected(
-        scrydantic::tool_error("the client cannot be reached from this call"));
+    return scrydantic::fail("the client cannot be reached from this call");
   }
   const std::string id =
       std::to_string(next_request_id_.fetch_add(1, std::memory_order_relaxed) + 1);
@@ -1298,11 +1302,11 @@ Result<std::string> Connection::ask_client(const std::string_view method,
     waiting_.erase(id);
   }
   if (!response.has_value()) {
-    return std::unexpected(scrydantic::tool_error("the call was cancelled"));
+    return scrydantic::fail("the call was cancelled");
   }
   const scrydantic::Result<JsonView> document = JsonView::parse(*response);
   if (!document) {
-    return std::unexpected(scrydantic::tool_error("the client's answer is not JSON"));
+    return scrydantic::fail("the client's answer is not JSON");
   }
   if (const std::optional<JsonView> result = document->find("result")) {
     return result->to_json().text;
@@ -1310,9 +1314,9 @@ Result<std::string> Connection::ask_client(const std::string_view method,
   const std::optional<JsonView> error = document->find("error");
   const std::optional<JsonView> text =
       error.has_value() ? error->find("message") : std::nullopt;
-  return std::unexpected(scrydantic::tool_error(
+  return scrydantic::fail(
       join({"the client answered with an error: ",
-            text.has_value() ? text->string().value_or("") : std::string_view{}})));
+            text.has_value() ? text->string().value_or("") : std::string_view{}}));
 }
 
 void Connection::answered(const std::string& id, const JsonView& response) const {

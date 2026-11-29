@@ -466,7 +466,7 @@ int main(const int argc, const char* const argv[]) {
       return 2;
     }
   }
-  mcp::Server server{"mcp-in-cpp-conformance", "0.1.0"};
+  mcp::Server server{"mcp-in-cpp-conformance", MCP_TEST_VERSION};
   server.add<^^conformance>();
   if (const mcp::Status status = server.status(); !status) {
     std::cerr << status.error().message << '\n';

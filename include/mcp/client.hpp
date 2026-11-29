@@ -22,6 +22,7 @@
 #pragma once
 
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -514,6 +515,14 @@ public:
                               const scrydantic::Json& arguments = {.text = "{}"},
                               const CallOptions& options = {});
 
+  /// Calls a tool by name with JSON argument text: a string literal,
+  /// `std::string`, or `std::string_view`.
+  template <std::convertible_to<std::string_view> Text>
+  Reply<ToolResult> call_tool(const std::string_view name, const Text& arguments,
+                              const CallOptions& options = {}) {
+    return call_tool_text(name, std::string_view{arguments}, options);
+  }
+
   /// Calls a tool by name with C++ types of the caller's choosing.
   ///
   /// The arguments are encoded as Scrydantic encodes them, and must make a JSON
@@ -728,6 +737,9 @@ public:
                              const CallOptions& options = {});
 
 private:
+  Reply<ToolResult> call_tool_text(std::string_view name, std::string_view arguments,
+                                   const CallOptions& options);
+
   struct State;
   explicit Client(std::unique_ptr<State> state) noexcept;
   std::unique_ptr<State> state_;

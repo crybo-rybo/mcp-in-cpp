@@ -249,6 +249,13 @@ TEST_CASE("the endpoint turns away what is not an MCP POST") {
     headers[0].value = "evil.example.com";
     CHECK(post(endpoint, headers, add_call).status == 421);
   }
+  SECTION("a bracketed host that never closes") {
+    std::vector<mcp::HttpHeader> headers = good;
+    headers[0].value = "[::1";
+    CHECK(post(endpoint, headers, add_call).status == 421);
+    headers[0].value = "[::1:8080";
+    CHECK(post(endpoint, headers, add_call).status == 421);
+  }
   SECTION("a page of another origin") {
     std::vector<mcp::HttpHeader> headers = good;
     headers.push_back({.name = "Origin", .value = "https://evil.example.com"});

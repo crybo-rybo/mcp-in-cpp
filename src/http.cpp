@@ -99,7 +99,8 @@ constexpr int request_cancelled = -32800;
 // A host name without its port: `[::1]:8080` is `[::1]`.
 [[nodiscard]] std::string_view without_port(const std::string_view host) noexcept {
   if (host.starts_with('[')) {
-    return host.substr(0, host.find(']') + 1);
+    const std::size_t close = host.find(']');
+    return close == std::string_view::npos ? host : host.substr(0, close + 1);
   }
   return host.substr(0, host.find(':'));
 }

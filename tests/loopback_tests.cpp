@@ -344,3 +344,30 @@ TEST_CASE("several threads call one client at once") {
     }
   }
 }
+
+TEST_CASE("call_tool accepts JSON text directly as string literal, string, or view") {
+  std::vector<std::string> log;
+  const mcp::Server server = zoo_server(log);
+  mcp::Reply<mcp::Client> client = mcp::connect(server, options(mcp::Era::modern));
+  REQUIRE(client.has_value());
+
+  const mcp::Reply<mcp::ToolResult> from_literal =
+      client->call_tool("add", R"({"a":2,"b":3})");
+  REQUIRE(from_literal.has_value());
+  CHECK(text_of(from_literal->content) == "5");
+
+  const std::string owned{R"({"a":4,"b":5})"};
+  const mcp::Reply<mcp::ToolResult> from_string = client->call_tool("add", owned);
+  REQUIRE(from_string.has_value());
+  CHECK(text_of(from_string->content) == "9");
+
+  const std::string_view view{owned};
+  const mcp::Reply<mcp::ToolResult> from_view = client->call_tool("add", view);
+  REQUIRE(from_view.has_value());
+  CHECK(text_of(from_view->content) == "9");
+
+  const mcp::Reply<mcp::ToolResult> from_braced =
+      client->call_tool("add", {.text = R"({"a":1,"b":6})"});
+  REQUIRE(from_braced.has_value());
+  CHECK(text_of(from_braced->content) == "7");
+}

@@ -1693,6 +1693,12 @@ Reply<std::vector<Tool>> Client::list_tools(const CallOptions& options) {
 
 Reply<ToolResult> Client::call_tool(const std::string_view name, const Json& arguments,
                                     const CallOptions& options) {
+  return call_tool_text(name, arguments.text, options);
+}
+
+Reply<ToolResult> Client::call_tool_text(const std::string_view name,
+                                         const std::string_view arguments,
+                                         const CallOptions& options) {
   if (state_ == nullptr) {
     return std::unexpected(moved_from());
   }
@@ -1702,7 +1708,7 @@ Reply<ToolResult> Client::call_tool(const std::string_view name, const Json& arg
         fault(Fault::protocol, "the arguments of a tool call must be a JSON object"));
   }
   // The arguments go as the caller wrote them, on one line.
-  const std::string compacted = verbatim::compact(arguments.text);
+  const std::string compacted = verbatim::compact(arguments);
   for (bool retried = false;; retried = true) {
     const std::optional<std::vector<HttpHeader>> headers =
         state_->routed(name, compacted);

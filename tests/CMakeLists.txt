@@ -102,3 +102,9 @@ target_link_libraries(
   mcp_conformance_client
   PRIVATE mcp::mcp httplib::httplib mcp_project_options
 )
+
+# They give the project's version as their own, so a release need not bump it
+# here.
+foreach(program mcp_interop_client mcp_conformance_fixture mcp_conformance_client)
+  target_compile_definitions(${program} PRIVATE MCP_TEST_VERSION="${PROJECT_VERSION}")
+endforeach()
