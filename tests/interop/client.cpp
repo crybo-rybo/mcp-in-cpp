@@ -241,7 +241,7 @@ int main(const int argc, const char* const argv[]) {
                              .grace = 10s};
   const auto options = [](const mcp::Era era) {
     return mcp::ClientOptions{
-        .name = "mcp-in-cpp interop", .version = "0.1.0", .era = era};
+        .name = "mcp-in-cpp interop", .version = MCP_TEST_VERSION, .era = era};
   };
   mcp::ClientOptions hurried = options(mcp::Era::automatic);
   hurried.probe_timeout = 1ms;
