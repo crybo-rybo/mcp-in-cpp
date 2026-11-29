@@ -109,6 +109,9 @@ struct Window {
 
 [[= mcp::tool{"Measure a span"}]] std::int32_t span(Window window = {.days = 5});
 
+// A function that is not a tool.
+std::int32_t untooled(std::int32_t days);
+
 } // namespace unsent
 
 namespace {
@@ -144,6 +147,10 @@ static_assert(!called_bare<^^sample::count> && !called_with_options<^^sample::co
 // server never uses.
 static_assert(!called_bare<^^unsent::span> && !called_with_options<^^unsent::span> &&
               called_braced<^^unsent::span>);
+// A function that is not a tool picks the overload that reports it, not the
+// one that says an argument is required.
+static_assert(called_bare<^^unsent::untooled> &&
+              called_with_options<^^unsent::untooled>);
 
 constexpr auto patience = 10s;
 

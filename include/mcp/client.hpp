@@ -23,6 +23,7 @@
 /// This header is not included by <mcp/mcp.hpp>.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <concepts>
 #include <cstddef>
@@ -390,11 +391,22 @@ consteval std::meta::info call_value_of(const std::meta::info function) {
 // servers wrap a result that is not an object, or nothing for any other form.
 [[nodiscard]] std::optional<scrydantic::Json> wrapped_result(const ToolResult& result);
 
-// Whether a function carries an annotation of this type.
+// Whether a function carries an annotation of this type, or of a
+// specialization of this class template.
 consteval bool carries(const std::meta::info function,
                        const std::meta::info annotation) {
-  return std::meta::is_function(function) &&
-         !std::meta::annotations_of_with_type(function, annotation).empty();
+  if (!std::meta::is_function(function)) {
+    return false;
+  }
+  if (std::meta::is_type(annotation)) {
+    return !std::meta::annotations_of_with_type(function, annotation).empty();
+  }
+  return std::ranges::any_of(std::meta::annotations_of(function),
+                             [annotation](const std::meta::info note) {
+                               const std::meta::info type = std::meta::type_of(note);
+                               return std::meta::has_template_arguments(type) &&
+                                      std::meta::template_of(type) == annotation;
+                             });
 }
 
 // The annotation that a function carries, or `none` when it carries none, so
@@ -429,6 +441,14 @@ consteval bool leaves_out(const std::meta::info function) {
     }
   }
   return true;
+}
+
+// Whether a typed call of `function` may leave out its arguments, as
+// leaves_out() says. A function that does not carry mcp::tool qualifies, so
+// that call() itself reports it.
+template <typename Arguments>
+consteval bool call_leaves_out(const std::meta::info function) {
+  return !carries(function, ^^scrydantic::tool) || leaves_out<Arguments>(function);
 }
 
 // Whether a typed read of `function` may leave out its arguments: as for a
@@ -661,9 +681,10 @@ public:
   /// unit declares it.
   template <std::meta::info Function, std::same_as<CallOptions>... Options,
             typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
-    requires(sizeof...(Options) <= 1 &&
-             detail::leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
-                 Function))
+    requires(
+        sizeof...(Options) <= 1 &&
+        detail::call_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+            Function))
   Reply<typename[:detail::call_value_of(Function):]> call(const Options&... options) {
     return call<Function, Binding>({}, options...);
   }
@@ -672,8 +693,8 @@ public:
   template <std::meta::info Function, std::same_as<CallOptions>... Options,
             typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
     requires(sizeof...(Options) <= 1 &&
-             !detail::leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
-                 Function))
+             !detail::call_leaves_out<
+                 scrydantic::arguments_t<Function, Context, Binding>>(Function))
   Reply<typename[:detail::call_value_of(Function):]> call(const Options&...) =
       delete ("call<^^f>() leaves out the arguments of a tool that requires none; "
               "this tool requires an argument, so give them: call<^^f>({...})");
