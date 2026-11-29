@@ -244,6 +244,22 @@ inline int returns_int(std::string_view /*unused*/) { return 0; }
   return token.stop_requested() ? "" : city;
 }
 
+using CityFunction = std::vector<std::string>(std::string_view);
+using KnownMember = std::vector<std::string> (stock::Atlas::*)(std::string_view) const;
+
+[[= mcp::prompt{"Names a null function"}]] inline std::string
+    null([[= mcp::completes{static_cast<CityFunction*>(nullptr)}]] std::string city) {
+  return city;
+}
+
+// A toolbox whose provider is a null member pointer.
+struct Atlas : stock::Atlas {
+  [[= mcp::prompt{"Names a null member"}]] std::string
+      null([[= mcp::completes{static_cast<KnownMember>(nullptr)}]] std::string city) {
+    return city;
+  }
+};
+
 } // namespace wrong
 
 using CityPointer = std::vector<std::string> (*)(std::string_view);
@@ -324,6 +340,14 @@ static_assert(diagnostic_of<^^wrong::stop, resource>() ==
               "mcp::Server::add(): the parameter token of std::string "
               "wrong::stop(std::string, std::stop_token) is supplied by the server, "
               "and mcp::completes completes only what a client gives");
+static_assert(diagnostic_of<^^wrong::null>() ==
+              "mcp::Server::add(): the parameter city of std::string "
+              "wrong::null(std::string) has a provider that is a null pointer");
+static_assert(diagnostic_of<^^wrong::Atlas::null, mcp::detail::completing::prompt,
+                            wrong::Atlas>() ==
+              "mcp::Server::add(): the parameter city of std::string "
+              "wrong::Atlas::null(std::string) has a provider that is a null "
+              "pointer");
 static_assert(diagnostic_of<^^stock::Atlas::visit, mcp::detail::completing::prompt,
                             const stock::Atlas>()
                   .empty());
@@ -699,6 +723,18 @@ TEST_CASE("Server::completes sets a provider at run time") {
   REQUIRE(client.has_value());
   CHECK(values_of(client->complete(mcp::PromptReference{"plan"}, "note", "ba")) ==
         std::vector<std::string>{"bake bread"});
+}
+
+TEST_CASE("Server::completes given a null function suggests nothing") {
+  std::vector<std::string> log;
+  mcp::Server server = trip_server(log);
+  server.completes(mcp::PromptReference{"plan"}, "city",
+                   static_cast<wrong::CityFunction*>(nullptr));
+  REQUIRE(server.status());
+  mcp::Connection connection{server};
+
+  CHECK(connection.handle(complete_prompt("1", "plan", "city", "L")) ==
+        completed("1", R"({"hasMore":false,"total":0,"values":[]})"));
 }
 
 TEST_CASE("Server::completes naming what is not there makes the server fail") {

@@ -542,7 +542,8 @@ template <typename Provider> consteval std::string_view runtime_provider_diagnos
                                          owned_text(reason));
 }
 
-// A CompletionProvider of what Server::completes() is given.
+// A CompletionProvider of what Server::completes() is given; an empty one, which
+// suggests nothing, for a null function pointer.
 template <typename Provider> CompletionProvider completion_provider(Provider provider) {
   constexpr std::string_view problem = runtime_provider_diagnostic<Provider>();
   static_assert(problem.empty(), problem);
@@ -551,6 +552,11 @@ template <typename Provider> CompletionProvider completion_provider(Provider pro
   } else if constexpr (!problem.empty()) {
     return {};
   } else {
+    if constexpr (std::is_pointer_v<Provider>) {
+      if (provider == nullptr) {
+        return {};
+      }
+    }
     return [provider = std::move(provider)](const Context& context,
                                             const CompletionRequest& request) {
       return call_provider(provider, context, request);
@@ -615,6 +621,15 @@ consteval bool is_supplied(const std::meta::info parameter) {
              std::meta::substitute((^^scrydantic::supplier), {type, context}));
 }
 
+// Whether the provider of an mcp::completes is a null pointer or pointer to
+// member. It compares reflections of whole annotations: GCC can neither
+// compare a function's address with nullptr at compile time under -fsanitize
+// nor reflect a null pointer to member alone.
+template <typename Provider> consteval bool is_null(const completes<Provider>& note) {
+  return std::meta::reflect_constant(note) ==
+         std::meta::reflect_constant(completes<Provider>{nullptr});
+}
+
 // Why the mcp::completes of the field at `Index` of `Arguments`, the argument
 // object of `Function`, cannot be used on an `Object`, or empty when it can.
 template <std::meta::info Function, completing Kind, typename Arguments,
@@ -631,9 +646,18 @@ consteval std::string field_completion_problem() {
            "only a resource template's variables";
   } else {
     using Note = typename[:std::meta::type_of(completes_of(member)[0]):];
-    constexpr std::string_view reason =
-        provider_problem<decltype(Note::provider), Object>();
-    return reason.empty() ? std::string{} : "has a provider that " + owned_text(reason);
+    using Provider = decltype(Note::provider);
+    constexpr std::string_view reason = provider_problem<Provider, Object>();
+    if constexpr (!reason.empty()) {
+      return "has a provider that " + owned_text(reason);
+    } else if constexpr (std::is_pointer_v<Provider> ||
+                         std::is_member_pointer_v<Provider>) {
+      constexpr Note annotation = std::meta::extract<Note>(completes_of(member)[0]);
+      return is_null(annotation) ? "has a provider that is a null pointer"
+                                 : std::string{};
+    } else {
+      return {};
+    }
   }
 }
 
