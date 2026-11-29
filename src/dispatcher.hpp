@@ -34,7 +34,8 @@ public:
   // response, a notification, and a message that is not one are handled at
   // once, on the calling thread. A `notifications/cancelled` stops the call it
   // names, or ends the subscription it names, which stays open after a worker
-  // has handled its request.
+  // has handled its request. A request that reuses the id of a call or a
+  // subscription still open stops that one.
   void submit(std::string message);
 
   // Stops every call, running or waiting, as if the client had cancelled it,

@@ -485,3 +485,50 @@ TEST_CASE("serve_stdio writes a subscription's updates until the client cancels 
   // Two acknowledgments, two calls, and three updates.
   CHECK(lines.size() == 7);
 }
+
+TEST_CASE("serve_stdio ends a subscription whose id a later request reuses") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^listened_on_stdio>();
+  Feed feed;
+  std::istream in{&feed};
+  Watched watched;
+  std::ostream out{&watched};
+  std::jthread serving{
+      [&] { CHECK(mcp::serve_stdio(server, in, out, {.concurrency = 1}) == 0); }};
+  struct Closing {
+    Feed& feed;
+    ~Closing() { feed.close(); }
+  } closing{feed};
+
+  // A client must not reuse the id of a subscription still open. The one it
+  // displaces could no longer be cancelled, so it ends.
+  const std::string_view filter =
+      R"("notifications":{"resourceSubscriptions":["test://feed"]})";
+  const std::string_view acknowledged =
+      R"("io.modelcontextprotocol/subscriptionId":"s"},)"
+      R"("notifications":{"resourceSubscriptions":["test://feed"]})";
+  feed.push(modern(R"("s")", "subscriptions/listen", filter));
+  REQUIRE(watched.wait_for(acknowledged));
+  feed.push(modern(R"("s")", "subscriptions/listen", filter));
+  REQUIRE(watched.wait_for(acknowledged, 2));
+
+  const std::string to_s =
+      R"({"jsonrpc":"2.0","method":"notifications/resources/updated",)"
+      R"("params":{"_meta":{"io.modelcontextprotocol/subscriptionId":"s"},)"
+      R"("uri":"test://feed"}})";
+  server.resource_updated("test://feed");
+  REQUIRE(watched.wait_for(to_s));
+
+  // Cancelling the id ends the one that took it, which leaves none.
+  feed.push(cancelled(R"("s")"));
+  feed.push(modern("1", "tools/call", R"("name":"add","arguments":{"a":1,"b":1})"));
+  REQUIRE(watched.wait_for(called("1", text_content("2", false), "2")));
+  server.resource_updated("test://feed");
+
+  feed.close();
+  serving.join();
+  const std::vector<std::string> lines = sorted_lines(watched.text());
+  CHECK(std::ranges::count(lines, to_s) == 1);
+  // Two acknowledgments, one update, and one call.
+  CHECK(lines.size() == 4);
+}

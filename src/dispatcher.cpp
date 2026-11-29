@@ -51,14 +51,22 @@ void Dispatcher::submit(std::string message) {
     job->key = id->to_json().text;
   }
   job->message = std::move(message);
+  // A request that reuses the id of one still open, which a client must not
+  // send, takes its place, so the one it displaces could no longer be
+  // cancelled: it is stopped.
+  std::shared_ptr<Job> displaced;
   {
     const std::scoped_lock lock{mutex_};
     if (!job->key.empty()) {
-      running_[job->key] = job;
+      displaced = std::exchange(running_[job->key], job);
     }
     queue_.push_back(std::move(job));
   }
   ready_.notify_one();
+  // Stopped with the lock released, as cancel() does.
+  if (displaced != nullptr) {
+    displaced->stop.request_stop();
+  }
 }
 
 void Dispatcher::cancel_all() {
