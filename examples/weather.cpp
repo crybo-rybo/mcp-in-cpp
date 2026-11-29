@@ -41,7 +41,7 @@ struct Forecast {
     forecast([[= mcp::description{"City name"}]] std::string city,
              [[= mcp::range{.min = 1, .max = 7}]] std::int32_t days = 1) {
   if (city.empty()) {
-    return std::unexpected(mcp::tool_error("city must not be empty"));
+    return mcp::fail("city must not be empty");
   }
   return Forecast{.temperature = 21.5 - days, .sky = days > 3 ? Sky::rain : Sky::clear};
 }
@@ -70,7 +70,7 @@ struct Alert {
                   .mime_type = "application/json"}]] mcp::Result<std::vector<Alert>>
     alerts(std::string city) {
   if (city != "Lima" && city != "Oslo") {
-    return std::unexpected(mcp::tool_error("no alerts are kept for " + city));
+    return mcp::fail("no alerts are kept for " + city);
   }
   return std::vector<Alert>{{.kind = city == "Oslo" ? "snow" : "fog", .in_hours = 6}};
 }

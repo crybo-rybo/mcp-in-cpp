@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <mcp/content.hpp>
 #include <mcp/http.hpp>
 #include <optional>
 #include <scrydantic/scrydantic.hpp>
@@ -24,35 +25,6 @@ using scrydantic::JsonView;
 
 constexpr std::string_view sentinel_open = "=?base64?";
 constexpr std::string_view sentinel_close = "?=";
-
-[[nodiscard]] std::string base64(const std::string_view bytes) {
-  constexpr std::string_view digits =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string text;
-  text.reserve((bytes.size() + 2) / 3 * 4);
-  std::size_t at = 0;
-  for (; at + 3 <= bytes.size(); at += 3) {
-    const std::uint32_t group =
-        (std::uint32_t{static_cast<unsigned char>(bytes[at])} << 16U) |
-        (std::uint32_t{static_cast<unsigned char>(bytes[at + 1])} << 8U) |
-        std::uint32_t{static_cast<unsigned char>(bytes[at + 2])};
-    text += digits[(group >> 18U) & 0x3FU];
-    text += digits[(group >> 12U) & 0x3FU];
-    text += digits[(group >> 6U) & 0x3FU];
-    text += digits[group & 0x3FU];
-  }
-  if (const std::size_t left = bytes.size() - at; left > 0) {
-    std::uint32_t group = std::uint32_t{static_cast<unsigned char>(bytes[at])} << 16U;
-    if (left == 2) {
-      group |= std::uint32_t{static_cast<unsigned char>(bytes[at + 1])} << 8U;
-    }
-    text += digits[(group >> 18U) & 0x3FU];
-    text += digits[(group >> 12U) & 0x3FU];
-    text += left == 2 ? digits[(group >> 6U) & 0x3FU] : '=';
-    text += '=';
-  }
-  return text;
-}
 
 // Whether a header can carry the value as it is: visible ASCII and inner
 // spaces only, as RFC 9110 has a field value, without the encoded form's

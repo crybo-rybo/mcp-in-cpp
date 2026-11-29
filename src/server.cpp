@@ -91,11 +91,16 @@ constexpr std::chrono::seconds state_lifetime{600};
 }
 
 // What a requestState is bound to: the method and the request it answers.
+// Each field is length-prefixed so no value can collide across boundaries.
 [[nodiscard]] std::string state_binding(const std::string_view method,
                                         const std::string_view target,
                                         const std::string_view arguments) {
+  const std::string method_len = std::to_string(method.size());
+  const std::string target_len = std::to_string(target.size());
+  const std::string args_len = std::to_string(arguments.size());
   return base64url(
-      digest_text(crypto::sha256(join({method, "\n", target, "\n", arguments}))));
+      digest_text(crypto::sha256(join({method_len, ":", method, "\n", target_len, ":",
+                                       target, "\n", args_len, ":", arguments}))));
 }
 
 [[nodiscard]] std::int64_t unix_seconds() {

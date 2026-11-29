@@ -15,24 +15,40 @@ namespace mcp {
 // A server's source can spell everything it needs under mcp::. These are
 // Scrydantic's own annotations and types, so the Scrydantic guide describes
 // them.
+using scrydantic::camel_case;
 using scrydantic::check;
+using scrydantic::default_tag;
+using scrydantic::deprecated;
 using scrydantic::description;
+using scrydantic::emit_null;
 using scrydantic::Error;
+using scrydantic::fail;
+using scrydantic::flatten;
+using scrydantic::format;
+using scrydantic::ignore_unknown;
 using scrydantic::items;
 using scrydantic::Json;
+using scrydantic::kebab_case;
 using scrydantic::keyword;
 using scrydantic::keyword_string;
 using scrydantic::length;
 using scrydantic::multiple_of;
 using scrydantic::name;
+using scrydantic::pascal_case;
 using scrydantic::pattern;
 using scrydantic::range;
+using scrydantic::rename_all;
 using scrydantic::Result;
+using scrydantic::screaming_snake_case;
 using scrydantic::skip_null;
 using scrydantic::Status;
+using scrydantic::tag;
+using scrydantic::tag_key;
 using scrydantic::title;
 using scrydantic::tool;
 using scrydantic::tool_error;
+using scrydantic::transparent;
+using scrydantic::validator;
 
 /// The protocol revision a Connection serves statelessly, from the metadata
 /// that each request carries.
