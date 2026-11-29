@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
+#include <initializer_list>
 #include <mcp/context.hpp>
 #include <optional>
 #include <string>
@@ -10,6 +11,7 @@
 #include <vector>
 
 using mcp::LogLevel;
+using mcp::text::base64_digit;
 using mcp::text::from_base64_until_pad;
 using mcp::text::from_base64_whole;
 using mcp::text::iequals;
@@ -96,6 +98,24 @@ TEST_CASE("a token is one or more of RFC 9110's tchar") {
   CHECK(is_tchar('~'));
   CHECK_FALSE(is_tchar('"'));
   CHECK_FALSE(is_tchar('\0'));
+}
+
+TEST_CASE("base64_digit reads the standard alphabet and nothing else") {
+  CHECK(base64_digit('A') == 0U);
+  CHECK(base64_digit('Z') == 25U);
+  CHECK(base64_digit('a') == 26U);
+  CHECK(base64_digit('z') == 51U);
+  CHECK(base64_digit('0') == 52U);
+  CHECK(base64_digit('9') == 61U);
+  CHECK(base64_digit('+') == 62U);
+  CHECK(base64_digit('/') == 63U);
+  // Padding, the URL-safe digits, and the neighbours of each range are not
+  // digits.
+  for (const char c :
+       {'=', '-', '_', '@', '[', '`', '{', '*', ',', '.', ':', '\0', '\xC3'}) {
+    INFO(static_cast<int>(c));
+    CHECK(base64_digit(c) == std::nullopt);
+  }
 }
 
 TEST_CASE("from_base64_until_pad reads up to the first padding") {

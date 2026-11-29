@@ -57,6 +57,27 @@ namespace mcp::text {
   return !name.empty() && std::ranges::all_of(name, is_tchar);
 }
 
+// The value of a base64 digit of the standard alphabet, or nothing for any
+// other character, `=` among them.
+[[nodiscard]] inline std::optional<std::uint32_t> base64_digit(const char c) noexcept {
+  if (c >= 'A' && c <= 'Z') {
+    return static_cast<std::uint32_t>(c - 'A');
+  }
+  if (c >= 'a' && c <= 'z') {
+    return static_cast<std::uint32_t>(c - 'a' + 26);
+  }
+  if (c >= '0' && c <= '9') {
+    return static_cast<std::uint32_t>(c - '0' + 52);
+  }
+  if (c == '+') {
+    return 62;
+  }
+  if (c == '/') {
+    return 63;
+  }
+  return std::nullopt;
+}
+
 // The bytes of base64 text up to its first `=`. What follows the `=` is not
 // read, and digits that make no whole byte at the end are dropped, so any
 // length is taken. Nothing when a character before the `=` is no digit.
@@ -66,23 +87,14 @@ from_base64_until_pad(const std::string_view text) {
   std::uint32_t buffer = 0;
   int bits = 0;
   for (const char c : text) {
-    std::uint32_t value = 0;
-    if (c >= 'A' && c <= 'Z') {
-      value = static_cast<std::uint32_t>(c - 'A');
-    } else if (c >= 'a' && c <= 'z') {
-      value = static_cast<std::uint32_t>(c - 'a' + 26);
-    } else if (c >= '0' && c <= '9') {
-      value = static_cast<std::uint32_t>(c - '0' + 52);
-    } else if (c == '+') {
-      value = 62;
-    } else if (c == '/') {
-      value = 63;
-    } else if (c == '=') {
+    if (c == '=') {
       break;
-    } else {
+    }
+    const std::optional<std::uint32_t> digit = base64_digit(c);
+    if (!digit) {
       return std::nullopt;
     }
-    buffer = (buffer << 6U) | value;
+    buffer = (buffer << 6U) | *digit;
     bits += 6;
     if (bits >= 8) {
       bits -= 8;
@@ -105,21 +117,11 @@ from_base64_whole(std::string_view text) {
   std::uint32_t group = 0;
   int bits = 0;
   for (const char c : text) {
-    std::uint32_t digit = 0;
-    if (c >= 'A' && c <= 'Z') {
-      digit = static_cast<std::uint32_t>(c - 'A');
-    } else if (c >= 'a' && c <= 'z') {
-      digit = static_cast<std::uint32_t>(c - 'a' + 26);
-    } else if (c >= '0' && c <= '9') {
-      digit = static_cast<std::uint32_t>(c - '0' + 52);
-    } else if (c == '+') {
-      digit = 62;
-    } else if (c == '/') {
-      digit = 63;
-    } else {
+    const std::optional<std::uint32_t> digit = base64_digit(c);
+    if (!digit) {
       return std::nullopt;
     }
-    group = (group << 6U) | digit;
+    group = (group << 6U) | *digit;
     bits += 6;
     if (bits >= 8) {
       bits -= 8;
