@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <limits>
 #include <map>
 #include <mcp/binding.hpp>
 #include <mcp/channel.hpp>
@@ -132,11 +131,9 @@ Reply<void> read_resources(const std::string_view text, const JsonView& result,
                           .meta = kept(entry, written, "_meta")};
         // A size that is not a count of bytes says nothing, and is passed over.
         if (const std::optional<JsonView> size = entry.find("size")) {
-          const std::optional<std::uint64_t> bytes = size->unsigned_integer();
-          if (bytes.has_value() &&
-              *bytes <= static_cast<std::uint64_t>(
-                            std::numeric_limits<std::int64_t>::max())) {
-            resource.size = static_cast<std::int64_t>(*bytes);
+          const std::optional<std::int64_t> bytes = size->integer();
+          if (bytes.has_value() && *bytes >= 0) {
+            resource.size = *bytes;
           }
         }
         resources.push_back(std::move(resource));
@@ -273,12 +270,11 @@ Reply<Completion> read_completion(const JsonView& result) {
   }
   if (const std::optional<JsonView> total = completion->find("total");
       !is_null(total)) {
-    const std::optional<std::uint64_t> count = total->unsigned_integer();
-    if (!count.has_value() ||
-        *count > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+    const std::optional<std::int64_t> count = total->integer();
+    if (!count.has_value() || *count < 0) {
       return malformed("the server's completion has a total that is not a count");
     }
-    found.total = static_cast<std::int64_t>(*count);
+    found.total = *count;
   }
   if (const std::optional<JsonView> more = completion->find("hasMore");
       !is_null(more)) {
@@ -477,7 +473,7 @@ Reply<std::map<std::string, std::string>> argument_texts(const Json& arguments) 
   std::map<std::string, std::string> texts;
   for (std::size_t index = 0; index < values->size(); ++index) {
     const std::string_view key = values->key_at(index).value_or("");
-    const JsonView value = *values->find(key);
+    const JsonView value = *values->value_at(index);
     if (value.kind() == JsonKind::null) {
       continue;
     }

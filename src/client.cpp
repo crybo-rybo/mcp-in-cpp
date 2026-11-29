@@ -565,9 +565,8 @@ namespace {
   }
   const std::optional<JsonView> code = error.find("code");
   const std::optional<std::string_view> message = text_of(error, "message");
-  const bool integer = code.has_value() && (code->kind() == JsonKind::signed_integer ||
-                                            code->kind() == JsonKind::unsigned_integer);
-  const std::optional<double> number = integer ? code->number() : std::nullopt;
+  const std::optional<std::int64_t> number =
+      code.has_value() ? code->integer() : std::nullopt;
   if (!number.has_value() || *number < std::numeric_limits<int>::min() ||
       *number > std::numeric_limits<int>::max() || !message.has_value()) {
     return fault(Fault::protocol,
@@ -651,7 +650,7 @@ namespace {
     }
     for (std::size_t index = 0; index < requests->size(); ++index) {
       const std::string_view key = requests->key_at(index).value_or("");
-      const JsonView request = *requests->find(key);
+      const JsonView request = *requests->value_at(index);
       const std::optional<std::string_view> method =
           is_object(request) ? text_of(request, "method") : std::nullopt;
       const std::optional<JsonView> params =

@@ -82,7 +82,7 @@ public:
     }
     for (std::size_t index = 0; index < value.size(); ++index) {
       const std::string_view key = *value.key_at(index);
-      const JsonView member = *value.find(key);
+      const JsonView member = *value.value_at(index);
       if (key == "x-mcp-header" || holds_data(key)) {
         continue;
       }
@@ -93,7 +93,7 @@ public:
         for (std::size_t name = 0; name < member.size(); ++name) {
           const std::string_view property = *member.key_at(name);
           path_.emplace_back(property);
-          visit(*member.find(property), inner);
+          visit(*member.value_at(name), inner);
           path_.pop_back();
         }
         continue;

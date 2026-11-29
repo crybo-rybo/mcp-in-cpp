@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <limits>
 #include <mcp/ask.hpp>
 #include <mcp/binding.hpp>
 #include <mcp/channel.hpp>
@@ -75,17 +74,6 @@ using scrydantic::JsonView;
     }
   }
   return true;
-}
-
-[[nodiscard]] std::optional<std::int64_t> integer_of(const JsonView& value) {
-  if (const std::optional<std::uint64_t> positive = value.unsigned_integer()) {
-    if (*positive <=
-        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-      return static_cast<std::int64_t>(*positive);
-    }
-    return std::nullopt;
-  }
-  return value.signed_integer();
 }
 
 // Reads one message of a sampling request into `messages`: one for each block
@@ -188,7 +176,7 @@ std::string with_defaults(std::string content, const std::string_view schema) {
   std::string added;
   for (std::size_t index = 0; index < properties->size(); ++index) {
     const std::string_view key = properties->key_at(index).value_or("");
-    const std::optional<JsonView> property = properties->find(key);
+    const std::optional<JsonView> property = properties->value_at(index);
     if (given->find(key).has_value() || !is_object(property) ||
         !property->find("default").has_value()) {
       continue;
@@ -231,7 +219,7 @@ Answered<std::string> write_form(const Answer<Json>& answer,
     }
     for (std::size_t index = 0; index < content->size(); ++index) {
       const std::string_view key = content->key_at(index).value_or("");
-      if (!is_field(*content->find(key))) {
+      if (!is_field(*content->value_at(index))) {
         return unsendable(handler, join({"field ", key,
                                          " is not a string, a number, a boolean, "
                                          "or a list of strings"}));
@@ -258,7 +246,7 @@ Answered<SamplingRequest> read_sampling(const std::string_view params) {
   const std::optional<JsonView> messages = parsed->find("messages");
   const std::optional<JsonView> tokens = parsed->find("maxTokens");
   const std::optional<std::int64_t> most =
-      tokens.has_value() ? integer_of(*tokens) : std::nullopt;
+      tokens.has_value() ? tokens->integer() : std::nullopt;
   if (!messages.has_value() || messages->kind() != JsonKind::array ||
       !most.has_value()) {
     return invalid(method, "a request needs messages and an integer maxTokens");
