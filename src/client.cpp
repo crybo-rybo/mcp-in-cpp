@@ -151,8 +151,7 @@ struct Versions {
 
 // What a request got back.
 struct Response {
-  // The result object as the server wrote it, and a view of it.
-  std::string text;
+  // The result object, whose source() is the text the server wrote.
   JsonView result;
 };
 
@@ -516,20 +515,18 @@ private:
   // Settles on the modern revision `version`.
   Reply<void> adopt_modern(std::string_view version);
 
-  void answered(std::string_view text, const JsonView& document);
+  void answered(const JsonView& document);
   // Routes one notification of the server's to what receives it.
-  void notified(std::string_view text, const JsonView& document,
-                std::string_view method);
+  void notified(const JsonView& document, std::string_view method);
   // Hands a progress report to the call it concerns.
   void progressed(const JsonView& document);
   // Hands a log message to ClientOptions::log.
-  void logged(std::string_view text, const JsonView& document);
+  void logged(const JsonView& document);
   // Hands an acknowledgment or an update of a resource to its subscription.
   void resource_changed(const JsonView& document, std::string_view method);
   // Ends the subscription whose stream the server cancels.
   void unlistened(const JsonView& document);
-  void requested(std::string_view text, const JsonView& document,
-                 std::string_view method, const JsonView& id);
+  void requested(const JsonView& document, std::string_view method, const JsonView& id);
   // Sends one notification or response, unless the client is closed.
   void post(std::string_view message, std::string_view method);
 
@@ -558,8 +555,7 @@ private:
 namespace {
 
 // The JSON-RPC error of a response, or why it is not one.
-[[nodiscard]] ClientError rejection(const std::string_view text,
-                                    const JsonView& error) {
+[[nodiscard]] ClientError rejection(const JsonView& error) {
   if (error.kind() != JsonKind::object) {
     return fault(Fault::protocol, "the server's error is not an object");
   }
@@ -576,17 +572,14 @@ namespace {
                        .code = static_cast<int>(*number),
                        .message = std::string{*message},
                        .data = std::nullopt};
-  const std::optional<std::string_view> raw = verbatim::member(text, "error");
-  if (const std::optional<std::string_view> data =
-          raw.has_value() ? verbatim::member(*raw, "data") : std::nullopt) {
-    rejected.data = Json{.text = std::string{*data}};
+  if (const std::optional<JsonView> data = error.find("data")) {
+    rejected.data = Json{.text = std::string{data->source()}};
   }
   return rejected;
 }
 
 // The result of a response, or why it has none.
-[[nodiscard]] Reply<Response> outcome(const std::string_view text,
-                                      const JsonView& document) {
+[[nodiscard]] Reply<Response> outcome(const JsonView& document) {
   if (text_of(document, "jsonrpc") != "2.0") {
     return std::unexpected(fault(
         Fault::protocol, R"(the server's response does not say "jsonrpc":"2.0")"));
@@ -598,14 +591,13 @@ namespace {
         Fault::protocol, "the server's response needs a result or an error, not both"));
   }
   if (error.has_value()) {
-    return std::unexpected(rejection(text, *error));
+    return std::unexpected(rejection(*error));
   }
   if (result->kind() != JsonKind::object) {
     return std::unexpected(
         fault(Fault::protocol, "the server's result is not an object"));
   }
-  return Response{.text = std::string{verbatim::member(text, "result").value_or("{}")},
-                  .result = *result};
+  return Response{.result = *result};
 }
 
 // Whether a modern result is complete: one without `resultType` is, as an
@@ -642,10 +634,8 @@ namespace {
   }
   Inputs inputs;
   const std::optional<JsonView> requests = response.result.find("inputRequests");
-  const std::optional<std::string_view> written =
-      verbatim::member(response.text, "inputRequests");
   if (requests.has_value()) {
-    if (requests->kind() != JsonKind::object || !written.has_value()) {
+    if (requests->kind() != JsonKind::object) {
       return std::unexpected(malformed_input("inputRequests is not an object"));
     }
     for (std::size_t index = 0; index < requests->size(); ++index) {
@@ -660,13 +650,10 @@ namespace {
             malformed_input(join({"inputRequests[", scrydantic::escape_json_string(key),
                                   "] needs a method and params that are an object"})));
       }
-      const std::optional<std::string_view> raw = verbatim::member(*written, key);
-      const std::optional<std::string_view> raw_params =
-          raw.has_value() ? verbatim::member(*raw, "params") : std::nullopt;
-      inputs.questions.push_back(
-          Question{.key = std::string{key},
-                   .method = std::string{*method},
-                   .params = std::string{raw_params.value_or("{}")}});
+      inputs.questions.push_back(Question{
+          .key = std::string{key},
+          .method = std::string{*method},
+          .params = std::string{params.has_value() ? params->source() : "{}"}});
     }
   }
   if (const std::optional<JsonView> state = response.result.find("requestState")) {
@@ -674,7 +661,7 @@ namespace {
       return std::unexpected(malformed_input("requestState is not a string"));
     }
     // The state goes back exactly as the server wrote it.
-    inputs.state = std::string{*verbatim::member(response.text, "requestState")};
+    inputs.state = std::string{state->source()};
   }
   if (inputs.questions.empty() && !inputs.state.has_value()) {
     return std::unexpected(malformed_input("it asks nothing and has no requestState"));
@@ -1164,7 +1151,7 @@ void Client::State::message(const std::string_view text) {
   }
   const std::optional<JsonView> method = document->find("method");
   if (!method.has_value()) {
-    answered(text, *document);
+    answered(*document);
     return;
   }
   const std::optional<std::string_view> name = method->string();
@@ -1172,13 +1159,13 @@ void Client::State::message(const std::string_view text) {
     return;
   }
   if (const std::optional<JsonView> id = document->find("id")) {
-    requested(text, *document, *name, *id);
+    requested(*document, *name, *id);
   } else {
-    notified(text, *document, *name);
+    notified(*document, *name);
   }
 }
 
-void Client::State::answered(const std::string_view text, const JsonView& document) {
+void Client::State::answered(const JsonView& document) {
   const std::optional<JsonView> id = document.find("id");
   // Every id the client sends is a positive integer. Another one, or a null id
   // of a request the server could not read, belongs to no call.
@@ -1198,7 +1185,7 @@ void Client::State::answered(const std::string_view text, const JsonView& docume
     pending = found->second;
     pending_.erase(found);
   }
-  Reply<Response> result = outcome(text, document);
+  Reply<Response> result = outcome(document);
   std::optional<ClientError> ended;
   {
     const std::scoped_lock lock{mutex_};
@@ -1220,14 +1207,13 @@ void Client::State::answered(const std::string_view text, const JsonView& docume
   }
 }
 
-void Client::State::notified(const std::string_view text, const JsonView& document,
-                             const std::string_view method) {
+void Client::State::notified(const JsonView& document, const std::string_view method) {
   // A notification reads the same on whichever stream it came: that of a call,
   // or the server's own, such as the GET stream of an HTTP session.
   if (method == "notifications/progress") {
     progressed(document);
   } else if (method == "notifications/message") {
-    logged(text, document);
+    logged(document);
   } else if (method == "notifications/subscriptions/acknowledged" ||
              method == "notifications/resources/updated") {
     resource_changed(document, method);
@@ -1285,8 +1271,8 @@ void Client::State::progressed(const JsonView& document) {
   changed_.notify_all();
 }
 
-void Client::State::requested(const std::string_view text, const JsonView& document,
-                              const std::string_view method, const JsonView& id) {
+void Client::State::requested(const JsonView& document, const std::string_view method,
+                              const JsonView& id) {
   const JsonKind kind = id.kind();
   if (kind != JsonKind::string && kind != JsonKind::signed_integer &&
       kind != JsonKind::unsigned_integer) {
@@ -1321,7 +1307,7 @@ void Client::State::requested(const std::string_view text, const JsonView& docum
   // thread of its own, never on the channel's.
   const bool started = helpers_.start(
       [this, id_text, method = std::string{method},
-       params = std::string{verbatim::member(text, "params").value_or("{}")}, current] {
+       params = std::string{params.has_value() ? params->source() : "{}"}, current] {
         const answer::Answered<std::string> answered =
             answer_question(method, params, current);
         post(answered ? result_message(id_text, *answered)
@@ -1462,8 +1448,7 @@ Reply<void> Client::State::accept_initialize(Reply<Response> answer) {
           text_of(result, "instructions")) {
     info.instructions = std::string{*instructions};
   }
-  info.capabilities.text =
-      std::string{verbatim::member(answer->text, "capabilities").value_or("{}")};
+  info.capabilities.text = std::string{result.find("capabilities")->source()};
   info.protocol_version = std::string{*version};
   info.era = Era::legacy;
   {
@@ -1549,8 +1534,7 @@ Client::State::Judgment Client::State::judge_discover(const Reply<Response>& ans
           text_of(result, "instructions")) {
     info.instructions = std::string{*instructions};
   }
-  info.capabilities.text =
-      std::string{verbatim::member(answer->text, "capabilities").value_or("{}")};
+  info.capabilities.text = std::string{result.find("capabilities")->source()};
   info.era = Era::modern;
   return {.verdict = Verdict::modern, .error = {}, .retry_version = {}};
 }
@@ -1720,37 +1704,32 @@ namespace {
 [[nodiscard]] Reply<void> read_tools(const Response& response,
                                      std::vector<Tool>& tools) {
   const std::optional<JsonView> list = response.result.find("tools");
-  const std::optional<std::string_view> raw = verbatim::member(response.text, "tools");
-  const std::optional<std::vector<std::string_view>> entries =
-      raw.has_value() ? verbatim::elements(*raw) : std::nullopt;
-  if (!list.has_value() || list->kind() != JsonKind::array || !entries.has_value() ||
-      entries->size() != list->size()) {
+  if (!list.has_value() || list->kind() != JsonKind::array) {
     return std::unexpected(
         fault(Fault::protocol, "the server's tool list is not an array"));
   }
   for (std::size_t index = 0; index < list->size(); ++index) {
     const JsonView entry = *list->at(index);
-    const std::string_view text = (*entries)[index];
     const std::optional<std::string_view> name =
         entry.kind() == JsonKind::object ? text_of(entry, "name") : std::nullopt;
-    if (!name.has_value() || !is_object(entry.find("inputSchema"))) {
+    const std::optional<JsonView> input_schema = entry.find("inputSchema");
+    if (!name.has_value() || !is_object(input_schema)) {
       return std::unexpected(
           fault(Fault::protocol,
                 join({"tool ", std::to_string(index),
                       " of the server's list needs a name and an inputSchema"})));
     }
-    Tool tool{
-        .name = std::string{*name},
-        .title = std::string{text_of(entry, "title").value_or("")},
-        .description = std::string{text_of(entry, "description").value_or("")},
-        .input_schema = {.text = std::string{*verbatim::member(text, "inputSchema")}},
-        .output_schema = std::nullopt,
-        .annotations = std::nullopt};
+    Tool tool{.name = std::string{*name},
+              .title = std::string{text_of(entry, "title").value_or("")},
+              .description = std::string{text_of(entry, "description").value_or("")},
+              .input_schema = {.text = std::string{input_schema->source()}},
+              .output_schema = std::nullopt,
+              .annotations = std::nullopt};
     for (const auto& [key, member] : {std::pair{"outputSchema", &tool.output_schema},
                                       std::pair{"annotations", &tool.annotations}}) {
       const std::optional<JsonView> value = entry.find(key);
       if (value.has_value() && value->kind() != JsonKind::null) {
-        *member = Json{.text = std::string{*verbatim::member(text, key)}};
+        *member = Json{.text = std::string{value->source()}};
       }
     }
     tools.push_back(std::move(tool));
@@ -1777,8 +1756,7 @@ namespace {
   if (const std::optional<JsonView> structured =
           response.result.find("structuredContent");
       structured.has_value() && structured->kind() != JsonKind::null) {
-    result.structured_content = Json{
-        .text = std::string{*verbatim::member(response.text, "structuredContent")}};
+    result.structured_content = Json{.text = std::string{structured->source()}};
   }
   if (const std::optional<JsonView> is_error = response.result.find("isError")) {
     const std::optional<bool> flag = is_error->boolean();
@@ -1985,11 +1963,11 @@ std::optional<Json> wrapped_result(const ToolResult& result) {
   if (!wrapper || wrapper->kind() != JsonKind::object || wrapper->size() != 1) {
     return std::nullopt;
   }
-  const std::optional<std::string_view> value = verbatim::member(text, "result");
+  const std::optional<JsonView> value = wrapper->find("result");
   if (!value.has_value()) {
     return std::nullopt;
   }
-  return Json{.text = std::string{*value}};
+  return Json{.text = std::string{value->source()}};
 }
 
 ClientError mismatched(const scrydantic::Error& error) {
@@ -2044,16 +2022,15 @@ Reply<void> Client::State::set_log_level() {
   return {};
 }
 
-void Client::State::logged(const std::string_view text, const JsonView& document) {
+void Client::State::logged(const JsonView& document) {
   if (!options.log) {
     return;
   }
   const std::optional<JsonView> params = document.find("params");
-  const std::optional<std::string_view> written = verbatim::member(text, "params");
-  if (!is_object(params) || !written.has_value()) {
+  if (!is_object(params)) {
     return;
   }
-  const std::optional<LogMessage> message = features::read_log(*written, *params);
+  const std::optional<LogMessage> message = features::read_log(*params);
   // Under 2026-07-28 each request asks for its own level, which the server
   // keeps to; a handshake session has the one level the client set.
   if (!message.has_value() ||
@@ -2106,7 +2083,7 @@ Reply<std::vector<Resource>> Client::list_resources(const CallOptions& options) 
   Reply<void> listed = state_->pages(
       "resources/list",
       [&resources](const Response& response) {
-        return features::read_resources(response.text, response.result, resources);
+        return features::read_resources(response.result, resources);
       },
       "resource", options);
   if (!listed) {
@@ -2124,7 +2101,7 @@ Client::list_resource_templates(const CallOptions& options) {
   Reply<void> listed = state_->pages(
       "resources/templates/list",
       [&templates](const Response& response) {
-        return features::read_templates(response.text, response.result, templates);
+        return features::read_templates(response.result, templates);
       },
       "resource template", options);
   if (!listed) {
@@ -2159,7 +2136,7 @@ Reply<std::vector<Prompt>> Client::list_prompts(const CallOptions& options) {
   Reply<void> listed = state_->pages(
       "prompts/list",
       [&prompts](const Response& response) {
-        return features::read_prompts(response.text, response.result, prompts);
+        return features::read_prompts(response.result, prompts);
       },
       "prompt", options);
   if (!listed) {

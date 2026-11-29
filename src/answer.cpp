@@ -155,12 +155,12 @@ Answered<FormRequest> read_form(const std::string_view params) {
   const std::optional<JsonView> message = parsed->find("message");
   const std::optional<std::string_view> text =
       message.has_value() ? message->string() : std::nullopt;
-  if (!text.has_value() || !is_object(parsed->find("requestedSchema"))) {
+  const std::optional<JsonView> schema = parsed->find("requestedSchema");
+  if (!text.has_value() || !is_object(schema)) {
     return invalid(method, "a form needs a message and a requestedSchema object");
   }
   return FormRequest{.message = std::string{*text},
-                     .schema = Json{.text = std::string{
-                                        *verbatim::member(params, "requestedSchema")}}};
+                     .schema = Json{.text = std::string{schema->source()}}};
 }
 
 std::string with_defaults(std::string content, const std::string_view schema) {
@@ -168,30 +168,23 @@ std::string with_defaults(std::string content, const std::string_view schema) {
   const scrydantic::Result<JsonView> given = JsonView::parse(content);
   const std::optional<JsonView> properties =
       form ? form->find("properties") : std::nullopt;
-  const std::optional<std::string_view> written =
-      form ? verbatim::member(schema, "properties") : std::nullopt;
-  if (!given || !is_object(properties) || !written.has_value()) {
+  if (!given || !is_object(properties)) {
     return content;
   }
   std::string added;
   for (std::size_t index = 0; index < properties->size(); ++index) {
     const std::string_view key = properties->key_at(index).value_or("");
     const std::optional<JsonView> property = properties->value_at(index);
-    if (given->find(key).has_value() || !is_object(property) ||
-        !property->find("default").has_value()) {
+    const std::optional<JsonView> value =
+        is_object(property) ? property->find("default") : std::nullopt;
+    if (given->find(key).has_value() || !value.has_value()) {
       continue;
     }
     // The default goes as the server wrote it.
-    const std::optional<std::string_view> raw = verbatim::member(*written, key);
-    const std::optional<std::string_view> value =
-        raw.has_value() ? verbatim::member(*raw, "default") : std::nullopt;
-    if (!value.has_value()) {
-      continue;
-    }
     added += ',';
     added += scrydantic::escape_json_string(key);
     added += ':';
-    added += verbatim::compact(*value);
+    added += verbatim::compact(value->source());
   }
   if (added.empty()) {
     return content;

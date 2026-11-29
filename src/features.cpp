@@ -2,7 +2,6 @@
 
 #include "jsonrpc.hpp"
 #include "text.hpp"
-#include "verbatim.hpp"
 
 #include <array>
 #include <cstddef>
@@ -63,26 +62,22 @@ using scrydantic::JsonView;
 
 // A member that the client does not interpret, as the server wrote it, unless
 // it is absent or null.
-[[nodiscard]] std::optional<Json>
-kept(const JsonView& entry, const std::string_view text, const std::string_view key) {
-  if (is_null(entry.find(key))) {
+[[nodiscard]] std::optional<Json> kept(const JsonView& entry,
+                                       const std::string_view key) {
+  const std::optional<JsonView> value = entry.find(key);
+  if (is_null(value)) {
     return std::nullopt;
   }
-  return Json{.text = std::string{verbatim::member(text, key).value_or("null")}};
+  return Json{.text = std::string{value->source()}};
 }
 
 // Reads each entry of the array `key` of a list's result with `read`, which
-// takes the entry, its text, and its position. Every entry is an object.
+// takes the entry and its position. Every entry is an object.
 template <typename Read>
-[[nodiscard]] Reply<void> each_entry(const std::string_view text,
-                                     const JsonView& result, const std::string_view key,
+[[nodiscard]] Reply<void> each_entry(const JsonView& result, const std::string_view key,
                                      const std::string_view what, const Read& read) {
   const std::optional<JsonView> list = result.find(key);
-  const std::optional<std::string_view> raw = verbatim::member(text, key);
-  const std::optional<std::vector<std::string_view>> entries =
-      raw.has_value() ? verbatim::elements(*raw) : std::nullopt;
-  if (!list.has_value() || list->kind() != JsonKind::array || !entries.has_value() ||
-      entries->size() != list->size()) {
+  if (!list.has_value() || list->kind() != JsonKind::array) {
     return malformed(join({"the server's ", what, " list is not an array"}));
   }
   for (std::size_t index = 0; index < list->size(); ++index) {
@@ -91,7 +86,7 @@ template <typename Read>
       return malformed(join({what, " ", std::to_string(index),
                              " of the server's list is not an object"}));
     }
-    if (Reply<void> done = read(entry, (*entries)[index], index); !done) {
+    if (Reply<void> done = read(entry, index); !done) {
       return done;
     }
   }
@@ -109,12 +104,10 @@ template <typename Read>
 
 namespace features {
 
-Reply<void> read_resources(const std::string_view text, const JsonView& result,
-                           std::vector<Resource>& resources) {
+Reply<void> read_resources(const JsonView& result, std::vector<Resource>& resources) {
   return each_entry(
-      text, result, "resources", "resource",
-      [&resources](const JsonView& entry, const std::string_view written,
-                   const std::size_t index) -> Reply<void> {
+      result, "resources", "resource",
+      [&resources](const JsonView& entry, const std::size_t index) -> Reply<void> {
         const std::optional<std::string_view> uri = text_of(entry, "uri");
         const std::optional<std::string_view> name = text_of(entry, "name");
         if (!uri.has_value() || !name.has_value()) {
@@ -126,9 +119,9 @@ Reply<void> read_resources(const std::string_view text, const JsonView& result,
                           .description = shown(entry, "description"),
                           .mime_type = shown(entry, "mimeType"),
                           .size = std::nullopt,
-                          .annotations = kept(entry, written, "annotations"),
-                          .icons = kept(entry, written, "icons"),
-                          .meta = kept(entry, written, "_meta")};
+                          .annotations = kept(entry, "annotations"),
+                          .icons = kept(entry, "icons"),
+                          .meta = kept(entry, "_meta")};
         // A size that is not a count of bytes says nothing, and is passed over.
         if (const std::optional<JsonView> size = entry.find("size")) {
           const std::optional<std::int64_t> bytes = size->integer();
@@ -141,12 +134,11 @@ Reply<void> read_resources(const std::string_view text, const JsonView& result,
       });
 }
 
-Reply<void> read_templates(const std::string_view text, const JsonView& result,
+Reply<void> read_templates(const JsonView& result,
                            std::vector<ResourceTemplate>& templates) {
   return each_entry(
-      text, result, "resourceTemplates", "resource template",
-      [&templates](const JsonView& entry, const std::string_view written,
-                   const std::size_t index) -> Reply<void> {
+      result, "resourceTemplates", "resource template",
+      [&templates](const JsonView& entry, const std::size_t index) -> Reply<void> {
         const std::optional<std::string_view> uri = text_of(entry, "uriTemplate");
         const std::optional<std::string_view> name = text_of(entry, "name");
         if (!uri.has_value() || !name.has_value()) {
@@ -157,19 +149,17 @@ Reply<void> read_templates(const std::string_view text, const JsonView& result,
                              .title = shown(entry, "title"),
                              .description = shown(entry, "description"),
                              .mime_type = shown(entry, "mimeType"),
-                             .annotations = kept(entry, written, "annotations"),
-                             .icons = kept(entry, written, "icons"),
-                             .meta = kept(entry, written, "_meta")});
+                             .annotations = kept(entry, "annotations"),
+                             .icons = kept(entry, "icons"),
+                             .meta = kept(entry, "_meta")});
         return {};
       });
 }
 
-Reply<void> read_prompts(const std::string_view text, const JsonView& result,
-                         std::vector<Prompt>& prompts) {
+Reply<void> read_prompts(const JsonView& result, std::vector<Prompt>& prompts) {
   return each_entry(
-      text, result, "prompts", "prompt",
-      [&prompts](const JsonView& entry, const std::string_view written,
-                 const std::size_t index) -> Reply<void> {
+      result, "prompts", "prompt",
+      [&prompts](const JsonView& entry, const std::size_t index) -> Reply<void> {
         const std::optional<std::string_view> name = text_of(entry, "name");
         const std::optional<JsonView> arguments = entry.find("arguments");
         if (!name.has_value() ||
@@ -180,8 +170,8 @@ Reply<void> read_prompts(const std::string_view text, const JsonView& result,
                       .title = shown(entry, "title"),
                       .description = shown(entry, "description"),
                       .arguments = {},
-                      .icons = kept(entry, written, "icons"),
-                      .meta = kept(entry, written, "_meta")};
+                      .icons = kept(entry, "icons"),
+                      .meta = kept(entry, "_meta")};
         for (std::size_t at = 0; !is_null(arguments) && at < arguments->size(); ++at) {
           const JsonView argument = *arguments->at(at);
           const std::optional<std::string_view> argument_name =
@@ -287,19 +277,18 @@ Reply<Completion> read_completion(const JsonView& result) {
   return found;
 }
 
-std::optional<LogMessage> read_log(const std::string_view text,
-                                   const JsonView& params) {
+std::optional<LogMessage> read_log(const JsonView& params) {
   const std::optional<std::string_view> level =
       params.kind() == JsonKind::object ? text_of(params, "level") : std::nullopt;
   const std::optional<LogLevel> severity =
       level.has_value() ? scrydantic::enumerator_named<LogLevel>(*level) : std::nullopt;
-  const std::optional<std::string_view> data = verbatim::member(text, "data");
-  if (!severity.has_value() || !params.find("data").has_value() || !data.has_value()) {
+  const std::optional<JsonView> data = params.find("data");
+  if (!severity.has_value() || !data.has_value()) {
     return std::nullopt;
   }
   return LogMessage{.level = *severity,
                     .logger = shown(params, "logger"),
-                    .data = Json{.text = std::string{*data}}};
+                    .data = Json{.text = std::string{data->source()}}};
 }
 
 } // namespace features
