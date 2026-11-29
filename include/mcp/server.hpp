@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstddef>
 #include <expected>
+#include <initializer_list>
 #include <mcp/ask.hpp>
 #include <mcp/binding.hpp>
 #include <mcp/content.hpp>
@@ -62,11 +63,16 @@ consteval bool returns_content(const std::meta::info function) {
   return false;
 }
 
-// Whether add<Entity>() has tools to bind: a namespace that declares any, or a
-// tool function.
+// Whether binding `entity` has tools to bind: a namespace or a toolbox class
+// that declares any, or a tool function.
 consteval bool has_tools(const std::meta::info entity) {
   if (std::meta::is_namespace(entity)) {
     return !scrydantic::annotated_functions_of(entity, ^^scrydantic::tool).empty();
+  }
+  if (std::meta::is_type(entity)) {
+    const std::meta::info toolbox = toolbox_class(entity);
+    return toolbox != std::meta::info{} &&
+           !scrydantic::annotated_functions_of(toolbox, ^^scrydantic::tool).empty();
   }
   return std::ranges::any_of(
       std::meta::annotations_of(entity), [](const std::meta::info note) {
@@ -79,16 +85,17 @@ consteval bool has_tools(const std::meta::info entity) {
 // Whether any function that add<Entity>() binds takes an mcp::Logger.
 consteval bool takes_logger(const std::meta::info entity) {
   std::vector<std::meta::info> functions;
-  if (std::meta::is_namespace(entity) ||
-      (std::meta::is_type(entity) && std::meta::is_class_type(entity))) {
+  const std::meta::info scope =
+      std::meta::is_namespace(entity) ? entity : toolbox_class(entity);
+  if (scope != std::meta::info{}) {
     for (const std::meta::info annotation :
          {^^scrydantic::tool, ^^resource, ^^prompt}) {
       for (const std::meta::info function :
-           scrydantic::annotated_functions_of(entity, annotation)) {
+           scrydantic::annotated_functions_of(scope, annotation)) {
         functions.push_back(function);
       }
     }
-  } else {
+  } else if (std::meta::is_function(entity)) {
     functions.push_back(entity);
   }
   return std::ranges::any_of(functions, [](const std::meta::info function) {
@@ -104,16 +111,43 @@ consteval bool takes_logger(const std::meta::info entity) {
 // mcp::Content. `entity` is a namespace, a toolbox class, or one function.
 consteval std::vector<bool> content_results(const std::meta::info entity) {
   std::vector<bool> marks;
-  if (std::meta::is_namespace(entity) ||
-      (std::meta::is_type(entity) && std::meta::is_class_type(entity))) {
+  const std::meta::info scope =
+      std::meta::is_namespace(entity) ? entity : toolbox_class(entity);
+  if (scope != std::meta::info{}) {
     for (const std::meta::info function :
-         scrydantic::annotated_functions_of(entity, ^^scrydantic::tool)) {
+         scrydantic::annotated_functions_of(scope, ^^scrydantic::tool)) {
       marks.push_back(returns_content(function));
     }
-  } else {
+  } else if (std::meta::is_function(entity)) {
     marks.push_back(returns_content(entity));
   }
   return marks;
+}
+
+// Why a toolbox of type `Toolbox` cannot be added, or empty when it can. What
+// each member needs is checked where it is bound.
+template <typename Toolbox> consteval std::string_view toolbox_diagnostic() {
+  const std::meta::info toolbox = toolbox_class(^^Toolbox);
+  std::string reason;
+  if (toolbox == std::meta::info{}) {
+    reason = "is not a complete class";
+  } else if (std::ranges::all_of(
+                 std::initializer_list<std::meta::info>{^^scrydantic::tool, ^^resource,
+                                                        ^^prompt},
+                 [toolbox](const std::meta::info annotation) {
+                   return scrydantic::annotated_functions_of(toolbox, annotation)
+                       .empty();
+                 })) {
+    reason = "declares no member function that carries mcp::tool, mcp::resource or "
+             "mcp::prompt";
+  }
+  if (reason.empty()) {
+    return {};
+  }
+  const std::string text = "mcp::Server::add(): toolbox " +
+                           std::string{std::meta::display_string_of(^^Toolbox)} + " " +
+                           reason;
+  return {std::define_static_string(text), text.size()};
 }
 
 } // namespace detail
@@ -164,33 +198,58 @@ public:
             [:detail::entries_of(Entity, ^^resource):], typename Prompts = typename
             [:detail::entries_of(Entity, ^^prompt):]>
   Server& add(const DecodeOptions& options = {}) {
-    logs_ = logs_ || detail::takes_logger(Entity);
-    if constexpr (detail::has_tools(Entity)) {
-      static constexpr std::span<const bool> content =
-          std::define_static_array(detail::content_results(Entity));
-      add_bound(scrydantic::bind<Entity, Context, Tools>(options), content);
+    static_assert(!std::meta::is_type(Entity),
+                  "mcp::Server::add<^^T>() takes a namespace or a function; add a "
+                  "std::shared_ptr of a class to bind its members as a toolbox");
+    if constexpr (!std::meta::is_type(Entity)) {
+      logs_ = logs_ || detail::takes_logger(Entity);
+      if constexpr (detail::has_tools(Entity)) {
+        static constexpr std::span<const bool> content =
+            std::define_static_array(detail::content_results(Entity));
+        add_bound(scrydantic::bind<Entity, Context, Tools>(options), content);
+      }
+      add(detail::bind_resources(Resources{}));
+      add(detail::bind_prompts(Prompts{}));
     }
-    add(detail::bind_resources(Resources{}));
-    add(detail::bind_prompts(Prompts{}));
     return *this;
   }
 
-  /// Adds the tool member functions of a shared object, which lives as long as
-  /// the server does.
-  /// @tparam Toolbox Class whose member functions carry the tool annotation.
-  /// @tparam Tools Leave defaulted, as for add<Entity>().
-  /// @param toolbox Toolbox to share.
+  /// Adds the tools, resources and prompts that are member functions of a
+  /// shared object, each in declaration order. The object lives as long as the
+  /// server does, and every call reaches it, so its members share its state.
+  ///
+  /// The members follow the rules of add<Entity>(), and the rules Scrydantic's
+  /// bind() has for a toolbox: each is public and not `&&`-qualified, a member
+  /// with an explicit object parameter is called on the object, a static one
+  /// without it, and a `const` toolbox admits only const members. A class may
+  /// have any of the three, but must have one.
+  /// @tparam Toolbox Class, `const` for a const toolbox.
+  /// @tparam Tools, Resources, Prompts Leave defaulted, as for add<Entity>().
+  /// @param toolbox Toolbox to share. A null pointer adds nothing.
   /// @param options What tool argument decoding accepts beyond strict rules;
   /// strict by default.
-  template <typename Toolbox, typename Tools = typename[:scrydantic::toolbox_tools_of(
-                                                             ^^Toolbox, ^^Context):]>
+  template <typename Toolbox, typename Tools = typename
+            [:scrydantic::toolbox_tools_of(^^Toolbox, ^^Context):], typename Resources =
+                                                                        typename
+            [:detail::entries_of(^^Toolbox, ^^resource):], typename Prompts = typename
+            [:detail::entries_of(^^Toolbox, ^^prompt):]>
   Server& add(std::shared_ptr<Toolbox> toolbox, const DecodeOptions& options = {}) {
-    logs_ = logs_ || detail::takes_logger(^^Toolbox);
-    static constexpr std::span<const bool> content =
-        std::define_static_array(detail::content_results(^^Toolbox));
-    return add_bound(
-        scrydantic::bind<Context, Toolbox, Tools>(std::move(toolbox), options),
-        content);
+    constexpr std::string_view problem = detail::toolbox_diagnostic<Toolbox>();
+    static_assert(problem.empty(), problem);
+    if constexpr (problem.empty()) {
+      if (toolbox == nullptr) {
+        return *this;
+      }
+      logs_ = logs_ || detail::takes_logger(^^Toolbox);
+      if constexpr (detail::has_tools(^^Toolbox)) {
+        static constexpr std::span<const bool> content =
+            std::define_static_array(detail::content_results(^^Toolbox));
+        add_bound(scrydantic::bind<Context, Toolbox, Tools>(toolbox, options), content);
+      }
+      add(detail::bind_resources<Toolbox>(Resources{}, toolbox));
+      add(detail::bind_prompts<Toolbox>(Prompts{}, toolbox));
+    }
+    return *this;
   }
 
   /// Adds tools that are already bound, such as one built by hand around

@@ -46,6 +46,35 @@ supported types, constraints, validators, and the annotations re-exported under
 `mcp::`. [`examples/weather.cpp`](examples/weather.cpp) is a complete server
 running over stdio or HTTP.
 
+## Stateful servers
+
+Member functions take the same annotations. Add a `std::shared_ptr` of the
+class, and its tools, resources, and prompts all reach that one object, which
+lives as long as the server:
+
+```cpp
+class Notes {
+public:
+  [[= mcp::tool{"Save a note"}]]
+  std::int32_t save(std::string text);
+
+  [[= mcp::resource{.uri = "notes://{id}"}]]
+  mcp::Result<std::string> note(std::int32_t id);
+
+  [[= mcp::prompt{"Summarize the notes"}]]
+  std::string summarize(std::int32_t limit = 10);
+
+private:
+  std::mutex mutex_;  // calls run side by side
+  std::vector<std::string> notes_;
+};
+
+server.add(std::make_shared<Notes>());
+```
+
+A class may have any mix of the three. A client that shares the header calls
+them by declaration too: `client->call<^^Notes::save>({.text = "hi"})`.
+
 ## Client
 
 `mcp::Client` connects to any MCP server over stdio, Streamable HTTP, or
@@ -122,7 +151,8 @@ auto client = mcp::connect("http://127.0.0.1:8000/mcp", http,
   [MCP conformance suite](https://github.com/modelcontextprotocol/conformance)
   and all client scenarios except OAuth and two `2025-11-25` GET-stream tests.
 - **Tools, resources, and prompts** — Register namespaces, single functions, or
-  stateful toolboxes (`std::shared_ptr<T>`). Tools return typed values (text +
+  stateful toolboxes (`std::shared_ptr<T>`) whose member tools, resources, and
+  prompts share one object. Tools return typed values (text +
   structured content) or raw `mcp::Content` blocks; refuse calls with
   `mcp::fail("...")`. Resources support fixed URIs, `{var}` / `{+path}` URI
   templates, and handshake subscriptions (`Server::resource_updated`).

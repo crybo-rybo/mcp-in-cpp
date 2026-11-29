@@ -377,6 +377,28 @@ consteval std::meta::info call_value_of(const std::meta::info function) {
   return type;
 }
 
+// Whether `function` is a non-static member function, which a server binds as
+// a member of a toolbox.
+consteval bool is_toolbox_member(const std::meta::info function) {
+  return std::meta::is_function(function) && std::meta::is_class_member(function) &&
+         !std::meta::is_static_member(function);
+}
+
+// Whether a member function carries mcp::tool.
+consteval bool carries_tool(const std::meta::info function) {
+  return std::ranges::contains(scrydantic::annotated_functions_of(
+                                   std::meta::parent_of(function), ^^scrydantic::tool),
+                               function);
+}
+
+// The position of a tool member function among the tools of its class, as
+// the class's toolbox binding lists them.
+consteval std::size_t tool_position(const std::meta::info function) {
+  const std::vector<std::meta::info> tools = scrydantic::annotated_functions_of(
+      std::meta::parent_of(function), ^^scrydantic::tool);
+  return static_cast<std::size_t>(std::ranges::find(tools, function) - tools.begin());
+}
+
 // The error of a typed call whose arguments did not encode.
 [[nodiscard]] ClientError unsendable(const scrydantic::Error& error);
 // The error of a typed call whose tool reported a failure: its text.
@@ -653,7 +675,8 @@ public:
   /// result is what the function returns, a Result unwrapped, and nothing for
   /// a function that returns void or Status. Otherwise it is call<T>(). A tool
   /// that requires no argument may be called without them, as below.
-  /// @tparam Function Reflection of a function that carries mcp::tool.
+  /// @tparam Function Reflection of a function that carries mcp::tool, such as
+  /// `^^ns::f`, or of a member function of a toolbox class, such as `^^Box::f`.
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function,
@@ -661,9 +684,23 @@ public:
   Reply<typename[:detail::call_value_of(Function):]>
   call(const scrydantic::arguments_t<Function, Context, Binding>& arguments,
        const CallOptions& options = {}) {
-    static constexpr auto described = scrydantic::describe<Function, Context>();
-    return call<typename[:detail::call_value_of(Function):]>(described[0].name,
-                                                             arguments, options);
+    if constexpr (detail::is_toolbox_member(Function)) {
+      // A member is described with its toolbox, as the server binds it.
+      static_assert(detail::carries_tool(Function),
+                    "call<^^f>() calls a function that carries mcp::tool");
+      if constexpr (!detail::carries_tool(Function)) {
+        return std::unexpected(ClientError{.fault = Fault::protocol});
+      } else {
+        static constexpr auto described =
+            scrydantic::describe<typename[:std::meta::parent_of(Function):], Context>();
+        return call<typename[:detail::call_value_of(Function):]>(
+            described[detail::tool_position(Function)].name, arguments, options);
+      }
+    } else {
+      static constexpr auto described = scrydantic::describe<Function, Context>();
+      return call<typename[:detail::call_value_of(Function):]>(described[0].name,
+                                                               arguments, options);
+    }
   }
 
   /// Calls a tool by its declaration without arguments, as `call<^^f>()` or
@@ -746,7 +783,8 @@ public:
   /// Result unwrapped, read as read<T>() reads it. A resource without
   /// variables whose function requires no argument may be read without them,
   /// as below.
-  /// @tparam Function Reflection of a function that carries mcp::resource.
+  /// @tparam Function Reflection of a function that carries mcp::resource, a
+  /// member function of a toolbox class included.
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function,
@@ -826,7 +864,8 @@ public:
   /// is not sent. One that is not text, a number or a boolean fails with
   /// Fault::protocol, unsent. A prompt that requires no argument may be
   /// rendered without them, as below.
-  /// @tparam Function Reflection of a function that carries mcp::prompt.
+  /// @tparam Function Reflection of a function that carries mcp::prompt, a
+  /// member function of a toolbox class included.
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function,

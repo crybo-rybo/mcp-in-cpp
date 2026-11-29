@@ -1,6 +1,8 @@
 /// @file
 /// The annotations that make a function a resource or a prompt. A tool is
-/// marked with mcp::tool, which is Scrydantic's own.
+/// marked with mcp::tool, which is Scrydantic's own. Each marks a free function,
+/// or a member function of a class whose shared object a server adds as a
+/// toolbox.
 #pragma once
 
 #include <meta>
@@ -19,7 +21,8 @@ struct static_text {
   const char* value;
 };
 
-/// Marks a function as a resource, which a client reads by its URI.
+/// Marks a function as a resource, which a client reads by its URI. It may be
+/// a member function of a toolbox, called on the object the server shares.
 ///
 ///     [[= mcp::resource{.uri = "weather://{city}/alerts",
 ///                       .description = "Storm alerts for a city",
@@ -54,7 +57,8 @@ struct resource {
   static_text title{""};
 };
 
-/// Marks a function as a prompt, a message template that a person picks.
+/// Marks a function as a prompt, a message template that a person picks. It
+/// may be a member function of a toolbox, as a resource may.
 ///
 ///     [[= mcp::prompt{"Plan a trip around the weather"}]]
 ///     std::string plan_trip(std::string city, std::int32_t days = 3);

@@ -35,6 +35,7 @@ add_executable(
   routing_tests.cpp
   stdio_tests.cpp
   tool_call_tests.cpp
+  toolbox_tests.cpp
   verbatim_tests.cpp
 )
 target_link_libraries(
