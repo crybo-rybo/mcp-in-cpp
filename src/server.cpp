@@ -2010,10 +2010,17 @@ std::optional<std::string> Connection::listen(const Request& request,
                          "Internal error: at most 1024 subscriptions are open at once");
   }
   // The acknowledgment goes out with the lock held, so it comes before any
-  // update of the stream.
-  {
+  // update of the stream. A sink that fails leaves the stream closed.
+  try {
     const Sending sending{sender_};
     notify(notification_message("notifications/subscriptions/acknowledged", *params));
+  } catch (const std::exception& thrown) {
+    server_->log_line(
+        join({"a subscription's acknowledgment failed: ", thrown.what()}));
+    return request.internal_error();
+  } catch (...) {
+    server_->log_line("a subscription's acknowledgment failed: an unknown exception");
+    return request.internal_error();
   }
   if (!opened->ended) {
     listeners_.push_back(std::move(listener));

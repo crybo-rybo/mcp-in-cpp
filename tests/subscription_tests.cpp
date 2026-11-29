@@ -346,6 +346,23 @@ TEST_CASE("a sink that throws keeps the update from no other subscription") {
         std::vector<std::string>{"a subscription's update failed: the pipe broke"});
 }
 
+TEST_CASE("a sink that throws on the acknowledgment leaves the subscription closed") {
+  std::vector<std::string> log;
+  const mcp::Server server = news_server(log);
+  mcp::Connection connection{server};
+  int calls = 0;
+  const mcp::Notify throwing = [&](const std::string_view /*message*/) {
+    ++calls;
+    throw std::runtime_error{"the pipe broke"};
+  };
+  CHECK(connection.handle(listen("1", R"({"resourceSubscriptions":["news://today"]})"),
+                          throwing) == error("1", -32603, "Internal error"));
+  server.resource_updated("news://today");
+  CHECK(calls == 1);
+  CHECK(log == std::vector<std::string>{
+                   "a subscription's acknowledgment failed: the pipe broke"});
+}
+
 TEST_CASE("a subscription's sink is destroyed with no lock held") {
   std::vector<std::string> log;
   const mcp::Server server = news_server(log);
