@@ -19,6 +19,7 @@ add_executable(
   client_ask_tests.cpp
   client_feature_tests.cpp
   client_stdio_tests.cpp
+  client_subscription_tests.cpp
   client_tests.cpp
   completion_tests.cpp
   crypto_tests.cpp

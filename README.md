@@ -106,13 +106,21 @@ int main() {
       client->read<^^weather::alerts>({.city = "Oslo"});
   mcp::Reply<mcp::PromptResult> plan =
       client->prompt<^^weather::plan_trip>({.city = "Oslo"});
+
+  // Hear each change of a resource until the handle is destroyed.
+  mcp::Reply<mcp::Subscription> watching = client->subscribe<^^weather::alerts>(
+      {.city = "Oslo"}, [](std::string_view uri) { /* read it again */ });
 }
 ```
 
 Every call returns `mcp::Reply<T>` (`std::expected<T, mcp::ClientError>`) and
 never throws. Calls are thread-safe, support timeouts and `std::stop_token`
-cancellation, and follow list pagination automatically. See
-[`examples/client.cpp`](examples/client.cpp) for a standalone stdio CLI client.
+cancellation, and follow list pagination automatically. A subscription works
+the same in both eras (`subscriptions/listen` or `resources/subscribe`): its
+handler runs on a thread of the client's and may call the client, and an
+optional second handler hears when the subscription ends on its own, so that
+the caller can subscribe again. See [`examples/client.cpp`](examples/client.cpp)
+for a standalone stdio CLI client.
 
 ## Streamable HTTP
 
@@ -160,7 +168,7 @@ auto client = mcp::connect("http://127.0.0.1:8000/mcp", http,
   whether to ask before a call; `Server::annotate` does the same at run time.
   Resources support fixed URIs, `{var}` / `{+path}` URI templates, and update
   subscriptions in both eras (`subscriptions/listen` or `resources/subscribe`),
-  which `Server::resource_updated` notifies.
+  which `Server::resource_updated` notifies and `Client::subscribe` hears.
 - **Completion** — `[[= mcp::completes{city_names}]]` on a prompt or
   resource-template parameter names a function (or a toolbox member,
   `&Library::genres`) that suggests values as a person types, given the other
@@ -183,8 +191,8 @@ Tools run concurrently, so they must be safe to call side by side:
 (`StdioOptions::concurrency`; set it to 1 to run them in order), and an HTTP
 server that handles requests on several threads calls the endpoint from each.
 
-**Not yet implemented:** OAuth authorization flows, client-side change
-subscriptions, URL elicitation, and `mcp::launch` on Windows.
+**Not yet implemented:** OAuth authorization flows, URL elicitation, and
+`mcp::launch` on Windows.
 
 ## Requirements
 

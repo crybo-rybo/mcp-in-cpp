@@ -101,6 +101,13 @@ public:
   /// Says that the channel is gone, such as when the server's process ended.
   /// Every call that waits fails with `why`, and so does every later one.
   virtual void closed(ClientError why) = 0;
+
+  /// Says that the server's own stream, on which it sends what belongs to no
+  /// request, is gone for good while the channel stays: the GET stream of a
+  /// handshake session over HTTP, which the server does not offer, or which
+  /// could not be opened again. The subscriptions that wait for updates on it
+  /// end with `why`. A channel without such a stream never calls it.
+  virtual void stream_lost(ClientError why) { static_cast<void>(why); }
 };
 
 /// Carries the messages of one client to one server and back.

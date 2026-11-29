@@ -9,6 +9,7 @@ build/<preset>/tests/mcp_interop_client launches it; see scripts/interop.sh.
 """
 
 import anyio
+import mcp_types as types
 from pydantic import BaseModel
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -73,6 +74,35 @@ async def cancellations(at_least: int) -> int:
             await cancelled_changed.wait()
     return cancelled
 
+
+@server.resource("zoo://feed")
+def feed() -> str:
+    return "fed"
+
+
+@server.tool(description="Say that a resource has changed")
+async def touch(uri: str, ctx: Context) -> str:
+    # A subscriptions/listen stream hears the first, and a handshake session
+    # the second; each era drops the one that is not its own.
+    await ctx.notify_resource_updated(uri)
+    await ctx.session.send_resource_updated(uri)
+    return "touched"
+
+
+async def subscribed(ctx, params) -> types.EmptyResult:
+    # The session hears every update that touch sends, so there is nothing to
+    # keep.
+    return types.EmptyResult()
+
+
+# MCPServer declares resources.subscribe in a handshake session once it
+# answers resources/subscribe, which it has no public way to do.
+server._lowlevel_server.add_request_handler(
+    "resources/subscribe", types.SubscribeRequestParams, subscribed
+)
+server._lowlevel_server.add_request_handler(
+    "resources/unsubscribe", types.UnsubscribeRequestParams, subscribed
+)
 
 if __name__ == "__main__":
     server.run("stdio")

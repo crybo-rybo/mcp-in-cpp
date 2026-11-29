@@ -2,6 +2,7 @@
 // against this library's own HttpEndpoint, mounted on a cpp-httplib server on
 // an ephemeral port, in each era.
 #include "http_channel.hpp"
+#include "updates.hpp"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -99,6 +100,8 @@ struct Guest {
 [[= mcp::resource{.uri = "zoo://feed", .name = "feed"}]] inline std::string feed() {
   return "fed";
 }
+
+[[= mcp::resource{.uri = "zoo://gate"}]] inline std::string gate() { return "open"; }
 
 } // namespace socket_zoo
 
@@ -492,4 +495,106 @@ TEST_CASE("an https URL needs cpp-httplib built with TLS") {
 #else
   SUCCEED("cpp-httplib has TLS here");
 #endif
+}
+
+TEST_CASE("a subscription's updates come over a socket in each era until it is "
+          "cancelled") {
+  Served served;
+  for (const mcp::Era era : eras) {
+    INFO(static_cast<int>(era));
+    Recording http;
+    mcp::Reply<mcp::Client> client = mcp::connect(served.url(), http, options(era));
+    REQUIRE(client.has_value());
+    updates::Inbox feed;
+    updates::Inbox gate;
+    mcp::Reply<mcp::Subscription> watching =
+        client->subscribe("zoo://feed", feed.updated(), feed.ended());
+    REQUIRE(watching.has_value());
+    served.server().resource_updated("zoo://gate");
+    served.server().resource_updated("zoo://feed");
+    CHECK(feed.await(1) == std::vector<std::string>{"zoo://feed"});
+
+    watching->cancel();
+    if (era == mcp::Era::legacy) {
+      CHECK(http.sent("resources/unsubscribe"));
+    } else {
+      // Closing the stream told the server.
+      CHECK_FALSE(http.sent("notifications/cancelled"));
+    }
+    mcp::Reply<mcp::Subscription> other =
+        client->subscribe("zoo://gate", gate.updated());
+    REQUIRE(other.has_value());
+    served.server().resource_updated("zoo://feed");
+    served.server().resource_updated("zoo://gate");
+    CHECK(gate.await(1) == std::vector<std::string>{"zoo://gate"});
+    CHECK(feed.uris().size() == 1);
+    CHECK(feed.ends() == 0);
+  }
+}
+
+TEST_CASE("a handler reads the resource again over a socket, in each era") {
+  Served served;
+  for (const mcp::Era era : eras) {
+    mcp::HttplibClient http;
+    mcp::Reply<mcp::Client> client = mcp::connect(served.url(), http, options(era));
+    REQUIRE(client.has_value());
+    mcp::Client& open = *client;
+    std::promise<std::string> read;
+    std::optional<mcp::Subscription> held;
+    mcp::Reply<mcp::Subscription> watching =
+        open.subscribe("zoo://feed", [&](const std::string_view uri) {
+          const mcp::Reply<std::string> text = open.read<std::string>(uri);
+          held->cancel();
+          read.set_value(text.value_or("failed"));
+        });
+    REQUIRE(watching.has_value());
+    held.emplace(std::move(*watching));
+    served.server().resource_updated("zoo://feed");
+    std::future<std::string> reading = read.get_future();
+    REQUIRE(reading.wait_for(patience) == std::future_status::ready);
+    CHECK(reading.get() == "fed");
+    CHECK_FALSE(held->active());
+  }
+}
+
+TEST_CASE("a subscription over a socket ends when the server stops, in each era") {
+  for (const mcp::Era era : {mcp::Era::modern, mcp::Era::legacy}) {
+    INFO(static_cast<int>(era));
+    std::optional<Served> served{std::in_place};
+    mcp::HttplibClient http;
+    // The session's stream is tried again quickly, and not for long.
+    mcp::Reply<mcp::Client> client = mcp::Client::open(
+        mcp::http_channel(served->url(), http, {},
+                          {.delay = 10ms, .attempts = 2, .listen_patience = 2s}),
+        options(era));
+    REQUIRE(client.has_value());
+    updates::Inbox inbox;
+    mcp::Reply<mcp::Subscription> watching =
+        client->subscribe("zoo://feed", inbox.updated(), inbox.ended());
+    REQUIRE(watching.has_value());
+    served.reset();
+    const std::optional<mcp::ClientError> why = inbox.await_end();
+    REQUIRE(why.has_value());
+    CHECK(why->fault == mcp::Fault::transport);
+    CHECK_FALSE(watching->active());
+  }
+}
+
+TEST_CASE("a client closes at once with subscriptions open over a socket") {
+  Served served;
+  for (const mcp::Era era : {mcp::Era::modern, mcp::Era::legacy}) {
+    mcp::HttplibClient http;
+    std::optional<mcp::Reply<mcp::Client>> client{
+        mcp::connect(served.url(), http, options(era))};
+    REQUIRE(client->has_value());
+    updates::Inbox inbox;
+    mcp::Reply<mcp::Subscription> watching =
+        (*client)->subscribe("zoo://feed", inbox.updated(), inbox.ended());
+    REQUIRE(watching.has_value());
+    const auto before = std::chrono::steady_clock::now();
+    client.reset();
+    CHECK(std::chrono::steady_clock::now() - before < 2s);
+    CHECK_FALSE(watching->active());
+    CHECK(inbox.ends() == 0);
+  }
 }

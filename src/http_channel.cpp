@@ -350,6 +350,14 @@ void Receiver::start(const int code, const std::span<const HttpHeader> headers) 
       channel_->adopt_session(*session);
     }
   }
+  if (exchange_->listen && !stream && code < 500) {
+    // The server offers no stream of its own. The client knows it before the
+    // messages held back for this GET go, such as a resources/subscribe.
+    incoming_->stream_lost(fault(
+        Fault::transport, join({"the server offers no stream of its own: it answered "
+                                "the session's GET with HTTP ",
+                                std::to_string(code)})));
+  }
   channel_->heard(*exchange_);
 }
 
@@ -423,6 +431,21 @@ Reply<void> HttpChannel::send(const Outgoing& message) {
   // the server sends what belongs to no request.
   const bool listens = !exchange->modern && !message.protocol_version.empty() &&
                        message.method == "notifications/initialized";
+
+  if (listens) {
+    bool sessionless = false;
+    {
+      const std::scoped_lock lock{mutex_};
+      sessionless = session_.empty() && !closing_ && incoming_ != nullptr;
+    }
+    if (sessionless) {
+      // Without a session there is no GET, so nothing reaches the client but
+      // on the streams of its requests.
+      incoming_->stream_lost(fault(Fault::transport,
+                                   "the server keeps no session, so it has no "
+                                   "stream of its own"));
+    }
+  }
 
   const std::scoped_lock lock{mutex_};
   if (closing_ || incoming_ == nullptr) {
@@ -618,8 +641,9 @@ void HttpChannel::listen(Exchange& exchange) {
     if (!receiver.last_id().empty()) {
       headers.push_back({.name = "Last-Event-ID", .value = receiver.last_id()});
     }
-    if (!add_own(headers)) {
+    if (Reply<void> own = add_own(headers); !own) {
       heard(exchange);
+      incoming_->stream_lost(std::move(own).error());
       return;
     }
     if (!first) {
@@ -630,7 +654,15 @@ void HttpChannel::listen(Exchange& exchange) {
         receiver, stop);
     heard(exchange);
     const int status = receiver.status;
-    if (stop.stop_requested() || receiver.overflowed) {
+    if (stop.stop_requested()) {
+      return;
+    }
+    if (receiver.overflowed) {
+      incoming_->stream_lost(
+          fault(Fault::protocol, join({"an event of the session's stream is larger "
+                                       "than ",
+                                       std::to_string(most_body >> 20U),
+                                       " MiB, or the stream does not read as one"})));
       return;
     }
     if (status == 0 || status >= 500 || (receiver.stream && !sent)) {
@@ -641,13 +673,20 @@ void HttpChannel::listen(Exchange& exchange) {
       // polled again.
       failures = 0;
     } else {
-      // 405, or another answer: the server offers no stream. A 404 says so
-      // too, from a server with no GET at the endpoint; were the session
-      // gone, the next POST would hear that.
+      // 405, or another answer: the server offers no stream, which the
+      // receiver has told the client. A 404 says so too, from a server with no
+      // GET at the endpoint; were the session gone, the next POST would hear
+      // that.
       return;
     }
-    if (failures >= resumption_.attempts ||
-        !pause(receiver.delay(resumption_.delay), stop)) {
+    if (failures >= resumption_.attempts) {
+      incoming_->stream_lost(fault(
+          Fault::transport, join({"the session's stream ended, and ",
+                                  std::to_string(resumption_.attempts),
+                                  " attempts in a row to open it again failed"})));
+      return;
+    }
+    if (!pause(receiver.delay(resumption_.delay), stop)) {
       return;
     }
   }

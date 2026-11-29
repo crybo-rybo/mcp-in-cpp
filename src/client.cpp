@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <expected>
 #include <functional>
@@ -170,6 +171,10 @@ struct Pending {
   // ran.
   std::chrono::milliseconds limit{};
   Clock::time_point deadline{};
+  // Under 2026-07-28, the subscription a subscriptions/listen request opens,
+  // and once the server has acknowledged it, the URIs it agreed to watch.
+  std::shared_ptr<detail::Watch> watch;
+  std::optional<std::vector<std::string>> acknowledged;
 };
 
 // The threads on which a client answers the requests of a handshake server,
@@ -260,9 +265,98 @@ concept takes_input = requires(Params params) {
 
 } // namespace
 
+namespace detail {
+
+// Where a subscription is in its life. Only an open one is handed updates,
+// and an ending one has its end to hand to its handler still.
+enum class Phase : std::uint8_t { opening, open, ending, over };
+
+// One subscription, which its handle and the client's hub share.
+struct Watch {
+  // Whether it is a subscriptions/listen stream of 2026-07-28, rather than
+  // the resources/subscribe of a handshake session.
+  bool modern{};
+  std::vector<std::string> uris;
+  ResourceUpdated updated;
+  SubscriptionEnded ended;
+  std::shared_ptr<Hub> hub;
+  // Under 2026-07-28, the id of its subscriptions/listen request.
+  std::uint64_t id{};
+  // In a handshake session, the URIs it counts among those the client is
+  // subscribed to, so that the last subscription of each unsubscribes.
+  std::vector<std::string> counted;
+
+  // The hub's mutex guards the rest.
+  Phase phase{Phase::opening};
+  // Why it ended while it opened.
+  std::optional<ClientError> why;
+  // Whether it has been released on the wire, or is being.
+  bool released{};
+  // How many of its updates wait in the hub's queue.
+  std::size_t waiting{};
+};
+
+// A client's subscriptions, and the thread that runs their handlers, one
+// call at a time. The client and every handle share it, so that a handle may
+// outlive the client.
+struct Hub : std::enable_shared_from_this<Hub> {
+  // An update, or an end when `end` is set, for a subscription's handlers.
+  struct Event {
+    std::shared_ptr<Watch> watch;
+    std::string uri;
+    std::optional<ClientError> end;
+  };
+
+  // Starts the thread of the handlers, unless it runs already.
+  Reply<void> start();
+  // Runs the handlers until the hub stops.
+  void run();
+  // Hands an update to an open subscription.
+  void update(const std::shared_ptr<Watch>& watch, std::string_view uri);
+  // Hands an update of a handshake session to each subscription that watches
+  // the URI.
+  void updated(std::string_view uri);
+  // Ends a subscription: one that opens fails to, and one that is open has
+  // its end handed to its handler after the updates before it.
+  void end(const std::shared_ptr<Watch>& watch, const ClientError& why);
+  // Ends every subscription, or every one of a handshake session.
+  void end_all(const ClientError& why, bool legacy_only);
+  // Opens a subscription that the server has agreed to, or says why it ended
+  // meanwhile.
+  std::optional<ClientError> open(const std::shared_ptr<Watch>& watch);
+  // Ends a subscription for the caller: no handler of it runs once this
+  // returns, unless this is that handler, and the client releases it on the
+  // wire while the client is there.
+  void cancel(const std::shared_ptr<Watch>& watch) noexcept;
+  // Stops the hub as the client closes. Every subscription ends without its
+  // handler being told, and the thread of the handlers is returned, to join.
+  std::thread detach();
+
+  std::mutex mutex;
+  std::condition_variable_any changed;
+  // The client, until it closes, and how many cancellations use it now.
+  Client::State* state{};
+  std::size_t users{};
+  // The subscriptions that are not over.
+  std::vector<std::shared_ptr<Watch>> watches;
+  std::deque<Event> queue;
+  // The subscription whose handler runs now, and the thread that runs it.
+  std::shared_ptr<Watch> delivering;
+  std::thread::id deliverer;
+  std::thread thread;
+  bool stopping{};
+  // Why the server's own stream is gone, once it is.
+  std::optional<ClientError> unheard;
+};
+
+} // namespace detail
+
 struct Client::State final : Incoming {
   State(std::unique_ptr<Channel> channel_, ClientOptions options_)
-      : channel{std::move(channel_)}, options{std::move(options_)} {}
+      : channel{std::move(channel_)}, options{std::move(options_)},
+        hub{std::make_shared<detail::Hub>()} {
+    hub->state = this;
+  }
 
   State(const State&) = delete;
   State& operator=(const State&) = delete;
@@ -272,6 +366,15 @@ struct Client::State final : Incoming {
   void message(std::string_view text) override;
   void failed(std::string_view id, ClientError why) override;
   void closed(ClientError why) override;
+  void stream_lost(ClientError why) override;
+
+  // Subscribes to the updates of these resources, in the era of the client.
+  Reply<std::shared_ptr<detail::Watch>> subscribe(std::span<const std::string> uris,
+                                                  ResourceUpdated updated,
+                                                  SubscriptionEnded ended,
+                                                  const CallOptions& call);
+  // Ends a subscription on the wire, which the hub has ended for the caller.
+  void release(detail::Watch& watch) noexcept;
 
   // Agrees on an era with the server, as ClientOptions::era says.
   Reply<void> handshake();
@@ -312,6 +415,7 @@ struct Client::State final : Incoming {
   ServerInfo info;
   // Whether the channel opened, so that it is closed.
   bool opened{};
+  std::shared_ptr<detail::Hub> hub;
 
 private:
   // How a request is sent: under the modern revision, with the protocol fields
@@ -346,12 +450,14 @@ private:
   // stops the call. Returns whether it did.
   bool rest(std::chrono::milliseconds span, const std::stop_token& stop);
 
-  // Sends a request without waiting for it.
+  // Sends a request without waiting for it. A subscriptions/listen request
+  // carries the subscription it opens.
   template <typename Params>
   Reply<std::shared_ptr<Pending>> start(std::string_view method, Params params,
                                         std::string_view name, const CallOptions& call,
                                         Revision revision,
-                                        std::span<const HttpHeader> headers = {});
+                                        std::span<const HttpHeader> headers = {},
+                                        std::shared_ptr<detail::Watch> watch = {});
   // How a wait ended.
   enum class Waited : std::uint8_t { done, until, cancelled, timeout };
   // Waits until the request has finished, or until `until` if it is given, or
@@ -372,8 +478,19 @@ private:
   // Gives up on a request without waiting for it more: the channel abandons
   // it, and the server is told unless the channel told it or the method may
   // not be cancelled.
-  void give_up(const Pending& pending, std::string_view method,
-               std::string_view reason);
+  void give_up(std::uint64_t id, std::string_view method, std::string_view reason);
+
+  // The parts of subscribe(): a subscriptions/listen stream under 2026-07-28,
+  // and resources/subscribe in a handshake session.
+  Reply<std::shared_ptr<detail::Watch>>
+  listen(const std::shared_ptr<detail::Watch>& watch, const CallOptions& call);
+  Reply<std::shared_ptr<detail::Watch>>
+  watch_legacy(const std::shared_ptr<detail::Watch>& watch, const CallOptions& call);
+  // Sends resources/unsubscribe for each of these URIs that no other
+  // subscription of the session watches.
+  void unwatch(const std::vector<std::string>& uris);
+  // Whether the server declared that it tells of resource updates.
+  [[nodiscard]] bool subscribable() const;
 
   // The parts of handshake().
   Reply<void> discover(bool automatic);
@@ -406,6 +523,10 @@ private:
   void progressed(const JsonView& document);
   // Hands a log message to ClientOptions::log.
   void logged(std::string_view text, const JsonView& document);
+  // Hands an acknowledgment or an update of a resource to its subscription.
+  void resource_changed(const JsonView& document, std::string_view method);
+  // Ends the subscription whose stream the server cancels.
+  void unlistened(const JsonView& document);
   void requested(std::string_view text, const JsonView& document,
                  std::string_view method, const JsonView& id);
   // Sends one notification or response, unless the client is closed.
@@ -426,6 +547,11 @@ private:
   // the tools it left out for marks that break the rules.
   std::unordered_map<std::string, std::vector<routing::Param>> routes_;
   std::unordered_set<std::string> unroutable_;
+  // In a handshake session, how many subscriptions watch each URI. The mutex
+  // keeps one subscribe or unsubscribe at a time, so that they reach the
+  // server in order.
+  std::mutex watched_mutex_;
+  std::map<std::string, std::size_t, std::less<>> watched_;
 };
 
 namespace {
@@ -556,6 +682,11 @@ namespace {
   return inputs;
 }
 
+// Why a subscription ended when the server ended it.
+[[nodiscard]] ClientError subscription_over() {
+  return fault(Fault::transport, "the server ended the subscription");
+}
+
 [[nodiscard]] std::optional<std::uint64_t> id_number(const std::string_view text) {
   std::uint64_t id = 0;
   const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), id);
@@ -635,8 +766,8 @@ template <typename Params>
 Reply<std::shared_ptr<Pending>>
 Client::State::start(const std::string_view method, Params params,
                      const std::string_view name, const CallOptions& call,
-                     const Revision revision,
-                     const std::span<const HttpHeader> headers) {
+                     const Revision revision, const std::span<const HttpHeader> headers,
+                     std::shared_ptr<detail::Watch> watch) {
   const std::uint64_t id = next_id_.fetch_add(1, std::memory_order_relaxed) + 1;
   const std::string id_text = std::to_string(id);
   wire::RequestMeta meta{};
@@ -669,6 +800,7 @@ Client::State::start(const std::string_view method, Params params,
   pending->id = id;
   pending->progress = call.progress ? &call.progress : nullptr;
   pending->limit = limit_of(call);
+  pending->watch = std::move(watch);
   {
     const std::scoped_lock lock{mutex_};
     if (gone_.has_value()) {
@@ -695,7 +827,8 @@ Client::State::wait(Pending& pending, const std::stop_token& stop,
                     const std::optional<Clock::time_point> until) {
   std::unique_lock lock{mutex_};
   for (;;) {
-    if (pending.done) {
+    // A subscription that the server has acknowledged waits no more.
+    if (pending.done || pending.acknowledged.has_value()) {
       return Waited::done;
     }
     const Clock::time_point now = Clock::now();
@@ -717,7 +850,8 @@ Client::State::wait(Pending& pending, const std::stop_token& stop,
     }
     // A handler that begins or ends changes how long to wait.
     const auto woken = [this, &pending, paused] {
-      return pending.done || (pauses_ > 0) != paused;
+      return pending.done || pending.acknowledged.has_value() ||
+             (pauses_ > 0) != paused;
     };
     if (wake.has_value() && *wake != Clock::time_point::max()) {
       changed_.wait_until(lock, stop, *wake, woken);
@@ -772,7 +906,7 @@ std::optional<Reply<Response>> Client::State::take(Pending& pending) {
   return std::move(*pending.response);
 }
 
-void Client::State::give_up(const Pending& pending, const std::string_view method,
+void Client::State::give_up(const std::uint64_t id, const std::string_view method,
                             const std::string_view reason) {
   {
     const std::scoped_lock lock{mutex_};
@@ -780,15 +914,14 @@ void Client::State::give_up(const Pending& pending, const std::string_view metho
       return;
     }
   }
-  const std::string id = std::to_string(pending.id);
-  const bool told = channel->abandon(id);
+  const bool told = channel->abandon(std::to_string(id));
   // The protocol forbids cancelling `initialize`, and `server/discover` is part
   // of opening as `initialize` is.
   if (told || method == "initialize" || method == "server/discover") {
     return;
   }
   const scrydantic::Result<Json> params = scrydantic::encode(
-      wire::CancelledParams{.reason = std::string{reason}, .request_id = pending.id});
+      wire::CancelledParams{.reason = std::string{reason}, .request_id = id});
   if (params) {
     post(notification_message("notifications/cancelled", params->text),
          "notifications/cancelled");
@@ -803,7 +936,7 @@ Reply<Response> Client::State::finish(const std::shared_ptr<Pending>& pending,
     return std::move(*outcome);
   }
   const bool cancelled = ended == Waited::cancelled;
-  give_up(*pending, method,
+  give_up(pending->id, method,
           cancelled ? "the caller cancelled the request" : "the request timed out");
   return std::unexpected(
       fault(cancelled ? Fault::cancelled : Fault::timeout,
@@ -1002,6 +1135,18 @@ void Client::State::shutdown() {
     pending_.clear();
   }
   changed_.notify_all();
+  // The subscriptions end without their handlers being told, since the caller
+  // closes the client; a handler that runs returns first.
+  std::thread handlers = hub->detach();
+  if (handlers.joinable()) {
+    if (handlers.get_id() == std::this_thread::get_id()) {
+      // A handler of a subscription destroys the client. Its thread ends once
+      // it returns, and holds the hub until then.
+      handlers.detach();
+    } else {
+      handlers.join();
+    }
+  }
   // A handler that runs returns before the channel closes, so that nothing it
   // sends meets a closed channel; whatever it calls fails at once now.
   helpers_.stop();
@@ -1054,8 +1199,14 @@ void Client::State::answered(const std::string_view text, const JsonView& docume
     pending_.erase(found);
   }
   Reply<Response> result = outcome(text, document);
+  std::optional<ClientError> ended;
   {
     const std::scoped_lock lock{mutex_};
+    if (pending->watch != nullptr) {
+      // A subscription's stream ends with its response: an error, or a
+      // result when the server ends it gracefully.
+      ended = result ? subscription_over() : result.error();
+    }
     if (result) {
       pending->response = std::move(*result);
     } else {
@@ -1064,6 +1215,9 @@ void Client::State::answered(const std::string_view text, const JsonView& docume
     pending->done = true;
   }
   changed_.notify_all();
+  if (ended.has_value()) {
+    hub->end(pending->watch, *ended);
+  }
 }
 
 void Client::State::notified(const std::string_view text, const JsonView& document,
@@ -1074,9 +1228,13 @@ void Client::State::notified(const std::string_view text, const JsonView& docume
     progressed(document);
   } else if (method == "notifications/message") {
     logged(text, document);
+  } else if (method == "notifications/subscriptions/acknowledged" ||
+             method == "notifications/resources/updated") {
+    resource_changed(document, method);
+  } else if (method == "notifications/cancelled") {
+    // A server cancels nothing but a subscription's stream.
+    unlistened(document);
   }
-  // What the server says has changed, `notifications/resources/updated` and
-  // the `list_changed` notifications, has no receiver yet.
 }
 
 void Client::State::progressed(const JsonView& document) {
@@ -1183,20 +1341,27 @@ void Client::State::failed(const std::string_view id, ClientError why) {
   if (!number.has_value()) {
     return;
   }
+  std::shared_ptr<detail::Watch> watch;
   {
     const std::scoped_lock lock{mutex_};
     const auto found = pending_.find(*number);
     if (found == pending_.end()) {
       return;
     }
-    found->second->error = std::move(why);
+    watch = found->second->watch;
+    found->second->error = why;
     found->second->done = true;
     pending_.erase(found);
   }
   changed_.notify_all();
+  if (watch != nullptr) {
+    // A subscription's stream ended, such as when the server closed it.
+    hub->end(watch, why);
+  }
 }
 
 void Client::State::closed(ClientError why) {
+  ClientError gone;
   {
     const std::scoped_lock lock{mutex_};
     if (!gone_.has_value()) {
@@ -1207,8 +1372,22 @@ void Client::State::closed(ClientError why) {
       pending->done = true;
     }
     pending_.clear();
+    gone = *gone_;
   }
   changed_.notify_all();
+  // Every subscription ends with the connection.
+  hub->end_all(gone, false);
+}
+
+void Client::State::stream_lost(ClientError why) {
+  {
+    const std::scoped_lock lock{hub->mutex};
+    if (!hub->unheard.has_value()) {
+      hub->unheard = why;
+    }
+  }
+  // The updates of a handshake session came on that stream.
+  hub->end_all(why, true);
 }
 
 // Opening.
@@ -1436,7 +1615,7 @@ Reply<void> Client::State::race_handshake(const std::shared_ptr<Pending>& probe,
   const auto drop = [this](const std::shared_ptr<Pending>& loser,
                            const std::string_view method) {
     if (!take(*loser).has_value()) {
-      give_up(*loser, method, {});
+      give_up(loser->id, method, {});
     }
   };
   const Pending* const first = wait_either(*probe, *handshake);
@@ -2064,6 +2243,617 @@ Reply<Completion> Client::complete(const ResourceTemplateReference& resource,
     return std::unexpected(std::move(response).error());
   }
   return features::read_completion(response->result);
+}
+
+// Subscriptions.
+
+namespace {
+
+// The most updates of one subscription that wait for its handler. A handler
+// so far behind cannot tell what it missed, so the subscription ends there,
+// and the caller subscribes again.
+constexpr std::size_t most_waiting = 1024;
+
+[[nodiscard]] ClientError client_closed() {
+  return fault(Fault::transport, "the client is closed");
+}
+
+// Whether an update of `uri` concerns a subscription to `watched`: the same
+// resource, or a part of it, as the protocol allows an update to name.
+[[nodiscard]] bool concerns(const std::string_view watched,
+                            const std::string_view uri) {
+  return uri == watched || (uri.starts_with(watched) &&
+                            (watched.ends_with('/') || uri[watched.size()] == '/'));
+}
+
+// The error of a URI that the acknowledgment of a subscription leaves out, as
+// a modern server's error for a resource it does not have.
+[[nodiscard]] ClientError not_watched(const std::string_view uri) {
+  return {.fault = Fault::rejected,
+          .code = wire::invalid_params,
+          .message = join({"the server does not watch ", uri,
+                           ": its acknowledgment of the subscription leaves it out"}),
+          .data = Json{
+              .text = join({R"({"uri":)", scrydantic::escape_json_string(uri), "}"})}};
+}
+
+} // namespace
+
+namespace detail {
+
+Reply<void> Hub::start() {
+  const std::scoped_lock lock{mutex};
+  if (stopping) {
+    return std::unexpected(client_closed());
+  }
+  if (thread.joinable()) {
+    return {};
+  }
+  try {
+    thread = std::thread{[hub = shared_from_this()] { hub->run(); }};
+  } catch (const std::system_error& error) {
+    return std::unexpected(fault(
+        Fault::transport,
+        join({"no thread can be started for the subscriptions: ", error.what()})));
+  }
+  deliverer = thread.get_id();
+  return {};
+}
+
+void Hub::run() {
+  std::unique_lock lock{mutex};
+  for (;;) {
+    changed.wait(lock, [this] { return stopping || !queue.empty(); });
+    if (stopping) {
+      return;
+    }
+    Event event = std::move(queue.front());
+    queue.pop_front();
+    Watch& watch = *event.watch;
+    bool call = false;
+    if (event.end.has_value()) {
+      if (watch.phase == Phase::ending) {
+        watch.phase = Phase::over;
+        std::erase(watches, event.watch);
+        call = static_cast<bool>(watch.ended);
+      }
+    } else {
+      --watch.waiting;
+      // The updates that came before its end are still its own.
+      call = (watch.phase == Phase::open || watch.phase == Phase::ending) &&
+             static_cast<bool>(watch.updated);
+    }
+    if (call) {
+      delivering = event.watch;
+      lock.unlock();
+      try {
+        if (event.end.has_value()) {
+          watch.ended(*event.end);
+        } else {
+          watch.updated(event.uri);
+        }
+      } catch (...) {
+        // The caller's own function failed. It is not the server's doing.
+        static_cast<void>(std::current_exception());
+      }
+      lock.lock();
+      delivering.reset();
+      changed.notify_all();
+    }
+    // The event may hold the last of the subscription, and so of the caller's
+    // handlers, which are destroyed without the lock.
+    lock.unlock();
+    event = {};
+    lock.lock();
+  }
+}
+
+void Hub::update(const std::shared_ptr<Watch>& watch, const std::string_view uri) {
+  bool behind = false;
+  {
+    const std::scoped_lock lock{mutex};
+    if (watch->phase != Phase::open) {
+      return;
+    }
+    // An update that waits already says the same.
+    for (const Event& waiting : queue) {
+      if (waiting.watch == watch && !waiting.end.has_value() && waiting.uri == uri) {
+        return;
+      }
+    }
+    behind = watch->waiting >= most_waiting;
+    if (!behind) {
+      queue.push_back(
+          Event{.watch = watch, .uri = std::string{uri}, .end = std::nullopt});
+      ++watch->waiting;
+    }
+  }
+  if (behind) {
+    end(watch, fault(Fault::transport,
+                     join({"the subscription's handler fell more than ",
+                           std::to_string(most_waiting), " updates behind"})));
+    return;
+  }
+  changed.notify_all();
+}
+
+void Hub::updated(const std::string_view uri) {
+  std::vector<std::shared_ptr<Watch>> concerned;
+  {
+    const std::scoped_lock lock{mutex};
+    for (const std::shared_ptr<Watch>& watch : watches) {
+      if (!watch->modern && watch->phase == Phase::open &&
+          std::ranges::any_of(watch->uris, [uri](const std::string& watched) {
+            return concerns(watched, uri);
+          })) {
+        concerned.push_back(watch);
+      }
+    }
+  }
+  for (const std::shared_ptr<Watch>& watch : concerned) {
+    update(watch, uri);
+  }
+}
+
+void Hub::end(const std::shared_ptr<Watch>& watch, const ClientError& why) {
+  {
+    const std::scoped_lock lock{mutex};
+    switch (watch->phase) {
+    case Phase::opening:
+      // subscribe() returns the error.
+      watch->phase = Phase::over;
+      watch->why = why;
+      std::erase(watches, watch);
+      return;
+    case Phase::open:
+      watch->phase = Phase::ending;
+      queue.push_back(Event{.watch = watch, .uri = {}, .end = why});
+      break;
+    case Phase::ending:
+    case Phase::over:
+      return;
+    }
+  }
+  changed.notify_all();
+}
+
+void Hub::end_all(const ClientError& why, const bool legacy_only) {
+  std::vector<std::shared_ptr<Watch>> ending;
+  {
+    const std::scoped_lock lock{mutex};
+    for (const std::shared_ptr<Watch>& watch : watches) {
+      if (!legacy_only || !watch->modern) {
+        ending.push_back(watch);
+      }
+    }
+  }
+  for (const std::shared_ptr<Watch>& watch : ending) {
+    end(watch, why);
+  }
+}
+
+std::optional<ClientError> Hub::open(const std::shared_ptr<Watch>& watch) {
+  const std::scoped_lock lock{mutex};
+  if (watch->phase != Phase::opening) {
+    return watch->why.value_or(client_closed());
+  }
+  watch->phase = Phase::open;
+  return std::nullopt;
+}
+
+void Hub::cancel(const std::shared_ptr<Watch>& watch) noexcept {
+  Client::State* owner = nullptr;
+  {
+    std::unique_lock lock{mutex};
+    if (watch->released) {
+      return;
+    }
+    watch->released = true;
+    watch->phase = Phase::over;
+    std::erase(watches, watch);
+    // A handler of the subscription that runs returns first, unless it is the
+    // one that cancels.
+    const bool inside = std::this_thread::get_id() == deliverer;
+    changed.wait(lock, [&] { return inside || delivering != watch; });
+    owner = state;
+    if (owner != nullptr) {
+      ++users;
+    }
+  }
+  if (owner == nullptr) {
+    return;
+  }
+  owner->release(*watch);
+  {
+    const std::scoped_lock lock{mutex};
+    --users;
+  }
+  changed.notify_all();
+}
+
+std::thread Hub::detach() {
+  std::vector<std::shared_ptr<Watch>> dropped;
+  std::deque<Event> unsent;
+  std::thread worker;
+  {
+    std::unique_lock lock{mutex};
+    stopping = true;
+    state = nullptr;
+    for (const std::shared_ptr<Watch>& watch : watches) {
+      watch->phase = Phase::over;
+    }
+    dropped.swap(watches);
+    unsent.swap(queue);
+    changed.notify_all();
+    // A cancellation that uses the client finishes first.
+    changed.wait(lock, [this] { return users == 0; });
+    worker = std::move(thread);
+  }
+  return worker;
+}
+
+} // namespace detail
+
+bool Client::State::subscribable() const {
+  const scrydantic::Result<JsonView> parsed = JsonView::parse(info.capabilities);
+  if (!parsed || parsed->kind() != JsonKind::object) {
+    return false;
+  }
+  const std::optional<JsonView> resources = parsed->find("resources");
+  const std::optional<JsonView> subscribe =
+      is_object(resources) ? resources->find("subscribe") : std::nullopt;
+  return subscribe.has_value() && subscribe->boolean() == true;
+}
+
+Reply<std::shared_ptr<detail::Watch>>
+Client::State::subscribe(const std::span<const std::string> uris,
+                         ResourceUpdated updated, SubscriptionEnded ended,
+                         const CallOptions& call) {
+  auto watch = std::make_shared<detail::Watch>();
+  for (const std::string& uri : uris) {
+    if (uri.empty()) {
+      return std::unexpected(
+          fault(Fault::protocol, "a subscription cannot watch an empty URI"));
+    }
+    if (std::ranges::find(watch->uris, uri) == watch->uris.end()) {
+      watch->uris.push_back(uri);
+    }
+  }
+  if (watch->uris.empty()) {
+    return std::unexpected(
+        fault(Fault::protocol, "a subscription watches at least one URI"));
+  }
+  if (!subscribable()) {
+    return std::unexpected(fault(Fault::protocol,
+                                 "the server does not declare resources.subscribe, "
+                                 "so it does not tell of updates"));
+  }
+  const Revision current = revision();
+  const std::string_view method =
+      current.modern ? "subscriptions/listen" : "resources/subscribe";
+  if (call.stop.stop_requested()) {
+    return std::unexpected(fault(Fault::cancelled, join({method, " was cancelled"})));
+  }
+  {
+    // A session that is gone keeps none of its subscriptions, though its
+    // handles may still count them.
+    const std::scoped_lock lock{mutex_};
+    if (gone_.has_value()) {
+      return std::unexpected(*gone_);
+    }
+  }
+  if (Reply<void> started = hub->start(); !started) {
+    return std::unexpected(std::move(started).error());
+  }
+  watch->modern = current.modern;
+  watch->updated = std::move(updated);
+  watch->ended = std::move(ended);
+  watch->hub = hub;
+  {
+    const std::scoped_lock lock{hub->mutex};
+    if (hub->stopping) {
+      return std::unexpected(client_closed());
+    }
+    if (!watch->modern && hub->unheard.has_value()) {
+      // Nothing would bring the updates of a handshake session.
+      return std::unexpected(*hub->unheard);
+    }
+    hub->watches.push_back(watch);
+  }
+  // No progress is asked for: nothing would receive it once this returns.
+  const CallOptions asking{.progress = {},
+                           .stop = call.stop,
+                           .timeout = call.timeout,
+                           .log_level = call.log_level};
+  return watch->modern ? listen(watch, asking) : watch_legacy(watch, asking);
+}
+
+Reply<std::shared_ptr<detail::Watch>>
+Client::State::listen(const std::shared_ptr<detail::Watch>& watch,
+                      const CallOptions& call) {
+  Reply<std::shared_ptr<Pending>> started = start(
+      "subscriptions/listen",
+      wire::ListenParams{.meta = std::nullopt,
+                         .notifications = {.resource_subscriptions = watch->uris}},
+      {}, call, revision(), {}, watch);
+  if (!started) {
+    hub->cancel(watch);
+    return std::unexpected(std::move(started).error());
+  }
+  const std::shared_ptr<Pending> pending = std::move(*started);
+  watch->id = pending->id;
+  const Waited waited = wait(*pending, call.stop, std::nullopt);
+  std::optional<std::vector<std::string>> agreed;
+  {
+    const std::scoped_lock lock{mutex_};
+    agreed = pending->acknowledged;
+    // The stream lasts as long as the subscription.
+    pending->limit = std::chrono::milliseconds{0};
+  }
+  if (!agreed.has_value()) {
+    if (waited != Waited::done) {
+      // Closes the stream, or cancels the request.
+      hub->cancel(watch);
+      const bool cancelled = waited == Waited::cancelled;
+      return std::unexpected(fault(
+          cancelled ? Fault::cancelled : Fault::timeout,
+          join({"subscriptions/listen", cancelled ? " was cancelled" : " timed out"})));
+    }
+    std::optional<Reply<Response>> answer = take(*pending);
+    hub->cancel(watch);
+    if (answer.has_value() && !answer->has_value()) {
+      return std::unexpected(std::move(*answer).error());
+    }
+    return std::unexpected(fault(Fault::protocol,
+                                 "the server answered subscriptions/listen without "
+                                 "acknowledging the subscription"));
+  }
+  for (const std::string& uri : watch->uris) {
+    if (std::ranges::find(*agreed, uri) == agreed->end()) {
+      hub->cancel(watch);
+      return std::unexpected(not_watched(uri));
+    }
+  }
+  if (std::optional<ClientError> ended = hub->open(watch)) {
+    hub->cancel(watch);
+    return std::unexpected(std::move(*ended));
+  }
+  return watch;
+}
+
+Reply<std::shared_ptr<detail::Watch>>
+Client::State::watch_legacy(const std::shared_ptr<detail::Watch>& watch,
+                            const CallOptions& call) {
+  std::optional<ClientError> failure;
+  {
+    const std::scoped_lock lock{watched_mutex_};
+    for (const std::string& uri : watch->uris) {
+      // A URI that another subscription watches is subscribed to already.
+      if (const auto found = watched_.find(uri); found != watched_.end()) {
+        ++found->second;
+      } else {
+        Reply<Response> subscribed =
+            request("resources/subscribe",
+                    wire::SubscribeParams{.meta = std::nullopt, .uri = uri}, {}, call);
+        if (!subscribed) {
+          failure = std::move(subscribed).error();
+          break;
+        }
+        watched_.emplace(uri, 1);
+      }
+      watch->counted.push_back(uri);
+    }
+  }
+  if (!failure.has_value()) {
+    failure = hub->open(watch);
+  }
+  if (failure.has_value()) {
+    // Unsubscribes from what it subscribed to.
+    hub->cancel(watch);
+    return std::unexpected(std::move(*failure));
+  }
+  return watch;
+}
+
+void Client::State::unwatch(const std::vector<std::string>& uris) {
+  const std::scoped_lock lock{watched_mutex_};
+  for (const std::string& uri : uris) {
+    const auto found = watched_.find(uri);
+    if (found == watched_.end() || --found->second > 0) {
+      continue;
+    }
+    watched_.erase(found);
+    // The subscription has ended for the caller whatever the server answers.
+    static_cast<void>(request("resources/unsubscribe",
+                              wire::SubscribeParams{.meta = std::nullopt, .uri = uri},
+                              {}, {}));
+  }
+}
+
+void Client::State::release(detail::Watch& watch) noexcept {
+  try {
+    if (!watch.modern) {
+      unwatch(watch.counted);
+      return;
+    }
+    bool open = false;
+    {
+      const std::scoped_lock lock{mutex_};
+      open = pending_.erase(watch.id) > 0;
+    }
+    // A stream that has ended needs nothing more.
+    if (open) {
+      give_up(watch.id, "subscriptions/listen", "the client ended the subscription");
+    }
+  } catch (...) {
+    // Nothing more can be done: the subscription has ended for the caller.
+    static_cast<void>(std::current_exception());
+  }
+}
+
+void Client::State::resource_changed(const JsonView& document,
+                                     const std::string_view method) {
+  const std::optional<JsonView> params = document.find("params");
+  if (!is_object(params)) {
+    return;
+  }
+  const std::optional<JsonView> meta = params->find("_meta");
+  const std::optional<JsonView> stream =
+      is_object(meta) ? meta->find("io.modelcontextprotocol/subscriptionId")
+                      : std::nullopt;
+  // Every id the client sends is a positive integer.
+  const std::optional<std::uint64_t> id =
+      stream.has_value() ? stream->unsigned_integer() : std::nullopt;
+  if (method == "notifications/subscriptions/acknowledged") {
+    if (!id.has_value()) {
+      return;
+    }
+    std::vector<std::string> agreed;
+    const std::optional<JsonView> filter = params->find("notifications");
+    const std::optional<JsonView> uris =
+        is_object(filter) ? filter->find("resourceSubscriptions") : std::nullopt;
+    if (uris.has_value() && uris->kind() == JsonKind::array) {
+      for (std::size_t index = 0; index < uris->size(); ++index) {
+        if (const std::optional<std::string_view> uri = uris->at(index)->string()) {
+          agreed.emplace_back(*uri);
+        }
+      }
+    }
+    {
+      const std::scoped_lock lock{mutex_};
+      const auto found = pending_.find(*id);
+      // The first acknowledgment counts.
+      if (found == pending_.end() || found->second->watch == nullptr ||
+          found->second->acknowledged.has_value()) {
+        return;
+      }
+      found->second->acknowledged = std::move(agreed);
+    }
+    changed_.notify_all();
+    return;
+  }
+  const std::optional<std::string_view> uri = text_of(*params, "uri");
+  if (!uri.has_value()) {
+    return;
+  }
+  if (id.has_value()) {
+    // Under 2026-07-28 an update names the stream it belongs to.
+    std::shared_ptr<detail::Watch> watch;
+    {
+      const std::scoped_lock lock{mutex_};
+      if (const auto found = pending_.find(*id); found != pending_.end()) {
+        watch = found->second->watch;
+      }
+    }
+    if (watch != nullptr) {
+      hub->update(watch, *uri);
+    }
+    return;
+  }
+  // In a handshake session it belongs to every subscription to the URI.
+  if (!revision().modern) {
+    hub->updated(*uri);
+  }
+}
+
+void Client::State::unlistened(const JsonView& document) {
+  const std::optional<JsonView> params = document.find("params");
+  const std::optional<JsonView> request =
+      is_object(params) ? params->find("requestId") : std::nullopt;
+  const std::optional<std::uint64_t> id =
+      request.has_value() ? request->unsigned_integer() : std::nullopt;
+  if (!id.has_value()) {
+    return;
+  }
+  ClientError why = subscription_over();
+  if (const std::optional<std::string_view> reason = text_of(*params, "reason")) {
+    why.message = join({why.message, ": ", *reason});
+  }
+  std::shared_ptr<detail::Watch> watch;
+  {
+    const std::scoped_lock lock{mutex_};
+    const auto found = pending_.find(*id);
+    if (found == pending_.end() || found->second->watch == nullptr) {
+      return;
+    }
+    watch = found->second->watch;
+    found->second->error = why;
+    found->second->done = true;
+    pending_.erase(found);
+  }
+  changed_.notify_all();
+  hub->end(watch, why);
+}
+
+Subscription::Subscription() noexcept = default;
+
+Subscription::Subscription(std::shared_ptr<detail::Watch> watch) noexcept
+    : watch_{std::move(watch)} {}
+
+Subscription::~Subscription() { cancel(); }
+
+Subscription::Subscription(Subscription&& other) noexcept = default;
+
+Subscription& Subscription::operator=(Subscription&& other) noexcept {
+  if (this != &other) {
+    cancel();
+    watch_ = std::move(other.watch_);
+  }
+  return *this;
+}
+
+void Subscription::cancel() noexcept {
+  if (watch_ != nullptr) {
+    watch_->hub->cancel(watch_);
+  }
+}
+
+bool Subscription::active() const noexcept {
+  if (watch_ == nullptr) {
+    return false;
+  }
+  const std::scoped_lock lock{watch_->hub->mutex};
+  return watch_->phase == detail::Phase::open;
+}
+
+std::span<const std::string> Subscription::uris() const noexcept {
+  if (watch_ == nullptr) {
+    return {};
+  }
+  return watch_->uris;
+}
+
+Reply<Subscription> Client::subscribe(const std::span<const std::string> uris,
+                                      ResourceUpdated updated, SubscriptionEnded ended,
+                                      const CallOptions& options) {
+  if (state_ == nullptr) {
+    return std::unexpected(moved_from());
+  }
+  Reply<std::shared_ptr<detail::Watch>> watch =
+      state_->subscribe(uris, std::move(updated), std::move(ended), options);
+  if (!watch) {
+    return std::unexpected(std::move(watch).error());
+  }
+  return Subscription{std::move(*watch)};
+}
+
+Reply<Subscription> Client::subscribe(const std::span<const std::string> uris,
+                                      ResourceUpdated updated,
+                                      const CallOptions& options) {
+  return subscribe(uris, std::move(updated), SubscriptionEnded{}, options);
+}
+
+Reply<Subscription> Client::subscribe(const std::string_view uri,
+                                      ResourceUpdated updated, SubscriptionEnded ended,
+                                      const CallOptions& options) {
+  const std::string one{uri};
+  return subscribe(std::span{&one, 1}, std::move(updated), std::move(ended), options);
+}
+
+Reply<Subscription> Client::subscribe(const std::string_view uri,
+                                      ResourceUpdated updated,
+                                      const CallOptions& options) {
+  return subscribe(uri, std::move(updated), SubscriptionEnded{}, options);
 }
 
 } // namespace mcp

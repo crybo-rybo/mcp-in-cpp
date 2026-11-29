@@ -237,9 +237,10 @@ struct SubscriptionMeta {
   [[= name{"io.modelcontextprotocol/subscriptionId"}]] Json subscription_id;
 };
 
-// The notification types of a subscriptions/listen stream that the server
-// agrees to. Its lists do not change while it is served, so it agrees to no
-// `listChanged` type, only to the updates of its resources.
+// The notification types of a subscriptions/listen stream: those the client
+// asks for, and those the server agrees to. This library's server lists do not
+// change while it is served, so it agrees to no `listChanged` type, only to
+// the updates of its resources, and its client asks for no other.
 struct[[ = rename_all{camel_case}, = skip_null ]] SubscriptionFilter {
   std::optional<std::vector<std::string>> resource_subscriptions;
 };
@@ -352,6 +353,20 @@ struct[[= skip_null]] CompleteParams {
   CompletionArgument argument;
   std::optional<CompletionContext> context;
   CompletionReference ref;
+};
+
+// The params of subscriptions/listen: the notification types the client asks
+// for on the stream.
+struct[[= skip_null]] ListenParams {
+  [[= name{"_meta"}]] std::optional<RequestMeta> meta;
+  SubscriptionFilter notifications;
+};
+
+// The params of resources/subscribe and resources/unsubscribe, before
+// 2026-07-28.
+struct[[= skip_null]] SubscribeParams {
+  [[= name{"_meta"}]] std::optional<RequestMeta> meta;
+  std::string uri;
 };
 
 // The params of logging/setLevel, before 2026-07-28.
