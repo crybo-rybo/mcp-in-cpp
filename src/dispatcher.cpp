@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace mcp::detail {
 
@@ -61,11 +62,17 @@ void Dispatcher::submit(std::string message) {
 }
 
 void Dispatcher::cancel_all() {
-  const std::scoped_lock lock{mutex_};
-  for (const auto& [key, job] : running_) {
-    job->stop.request_stop();
+  std::vector<std::shared_ptr<Job>> jobs;
+  {
+    const std::scoped_lock lock{mutex_};
+    jobs.reserve(running_.size() + queue_.size());
+    for (const auto& [key, job] : running_) {
+      jobs.push_back(job);
+    }
+    jobs.insert(jobs.end(), queue_.begin(), queue_.end());
   }
-  for (const std::shared_ptr<Job>& job : queue_) {
+  // Stopped with the lock released, as cancel() does.
+  for (const std::shared_ptr<Job>& job : jobs) {
     job->stop.request_stop();
   }
 }
