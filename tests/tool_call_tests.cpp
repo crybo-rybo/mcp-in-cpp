@@ -372,3 +372,31 @@ TEST_CASE("scrydantic 0.5 annotations and helpers work under mcp::") {
                    R"("contact":"ops@example.com","legacy":true})")) ==
         called("4", text_content("legacy mode is no longer supported", true)));
 }
+
+namespace lenient_tools {
+
+[[= mcp::tool{"Add two integers"}]] inline std::int32_t add(std::int32_t a,
+                                                            std::int32_t b) {
+  return a + b;
+}
+
+struct Counter {
+  [[= mcp::tool{"Step by n"}]] std::int32_t step(std::int32_t n) const { return n + 1; }
+};
+
+} // namespace lenient_tools
+
+TEST_CASE("Server::add forwards DecodeOptions to tool argument decoding") {
+  constexpr mcp::DecodeOptions lenient{.coerce_scalars = true};
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^lenient_tools>(lenient);
+  server.add(std::make_shared<const lenient_tools::Counter>(), lenient);
+  mcp::Connection connection{server};
+
+  CHECK(connection.handle(modern("1", "tools/call",
+                                 R"("name":"add","arguments":{"a":"2","b":"3"})")) ==
+        called("1", text_content("5", false), "5"));
+  CHECK(connection.handle(
+            modern("2", "tools/call", R"("name":"step","arguments":{"n":"4"})")) ==
+        called("2", text_content("5", false), "5"));
+}

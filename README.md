@@ -65,7 +65,7 @@ int main() {
 
   // Dynamic JSON calls (for a model host).
   auto tools = client->list_tools();
-  auto result = client->call_tool("forecast", mcp::Json{R"({"city":"Oslo","days":3})"});
+  auto result = client->call_tool("forecast", R"({"city":"Oslo","days":3})");
 
   // Typed calls via shared declarations (no server definitions needed in the client).
   mcp::Reply<weather::Forecast> forecast =

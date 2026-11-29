@@ -17,6 +17,7 @@ namespace mcp {
 // them.
 using scrydantic::camel_case;
 using scrydantic::check;
+using scrydantic::DecodeOptions;
 using scrydantic::default_tag;
 using scrydantic::deprecated;
 using scrydantic::description;

@@ -157,16 +157,18 @@ public:
   /// @tparam Entity Reflection of a namespace or of a function.
   /// @tparam Tools, Resources, Prompts Leave defaulted: the functions as the
   /// calling translation unit sees them.
+  /// @param options What tool argument decoding accepts beyond strict rules;
+  /// strict by default.
   template <std::meta::info Entity, typename Tools = typename
             [:scrydantic::tools_of(Entity, ^^Context):], typename Resources = typename
             [:detail::entries_of(Entity, ^^resource):], typename Prompts = typename
             [:detail::entries_of(Entity, ^^prompt):]>
-  Server& add() {
+  Server& add(const DecodeOptions& options = {}) {
     logs_ = logs_ || detail::takes_logger(Entity);
     if constexpr (detail::has_tools(Entity)) {
       static constexpr std::span<const bool> content =
           std::define_static_array(detail::content_results(Entity));
-      add_bound(scrydantic::bind<Entity, Context, Tools>(), content);
+      add_bound(scrydantic::bind<Entity, Context, Tools>(options), content);
     }
     add(detail::bind_resources(Resources{}));
     add(detail::bind_prompts(Prompts{}));
@@ -177,14 +179,18 @@ public:
   /// the server does.
   /// @tparam Toolbox Class whose member functions carry the tool annotation.
   /// @tparam Tools Leave defaulted, as for add<Entity>().
+  /// @param toolbox Toolbox to share.
+  /// @param options What tool argument decoding accepts beyond strict rules;
+  /// strict by default.
   template <typename Toolbox, typename Tools = typename[:scrydantic::toolbox_tools_of(
                                                              ^^Toolbox, ^^Context):]>
-  Server& add(std::shared_ptr<Toolbox> toolbox) {
+  Server& add(std::shared_ptr<Toolbox> toolbox, const DecodeOptions& options = {}) {
     logs_ = logs_ || detail::takes_logger(^^Toolbox);
     static constexpr std::span<const bool> content =
         std::define_static_array(detail::content_results(^^Toolbox));
-    return add_bound(scrydantic::bind<Context, Toolbox, Tools>(std::move(toolbox)),
-                     content);
+    return add_bound(
+        scrydantic::bind<Context, Toolbox, Tools>(std::move(toolbox), options),
+        content);
   }
 
   /// Adds tools that are already bound, such as one built by hand around

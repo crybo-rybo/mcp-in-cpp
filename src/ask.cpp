@@ -14,10 +14,6 @@ namespace mcp {
 
 namespace {
 
-[[nodiscard]] scrydantic::Error failure(std::string text) {
-  return scrydantic::tool_error(std::move(text));
-}
-
 struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]] SampledMessage {
   Role role{Role::assistant};
   scrydantic::Json content;
@@ -65,7 +61,7 @@ Result<scrydantic::Json> ask(const Context& context, const Need need,
                              std::string params) {
   Inquiry* const inquiry = context.inquiry;
   if (inquiry == nullptr) {
-    return std::unexpected(failure("this call cannot ask the client anything"));
+    return scrydantic::fail("this call cannot ask the client anything");
   }
   if (need == Need::elicitation && inquiry->form_mode && params.starts_with('{')) {
     params.insert(1, R"("mode":"form",)");
@@ -80,16 +76,16 @@ Result<scrydantic::Json> ask(const Context& context, const Need need,
                                              R"({"sampling":{}})", R"({"roots":{}})"};
     constexpr std::string_view what[] = {"elicitation", "sampling", "roots"};
     inquiry->missing = std::string{required[static_cast<std::size_t>(need)]};
-    return std::unexpected(failure("the client did not declare the " +
-                                   std::string{what[static_cast<std::size_t>(need)]} +
-                                   " capability"));
+    return scrydantic::fail("the client did not declare the " +
+                            std::string{what[static_cast<std::size_t>(need)]} +
+                            " capability");
   }
   if (inquiry->modern) {
     if (const auto found = inquiry->answers.find(name);
         found != inquiry->answers.end()) {
       if (!found->second.starts_with('{')) {
         inquiry->invalid = "inputResponses[\"" + name + "\"] must be an object";
-        return std::unexpected(failure(*inquiry->invalid));
+        return scrydantic::fail(*inquiry->invalid);
       }
       return scrydantic::Json{.text = found->second};
     }
@@ -107,7 +103,7 @@ Result<scrydantic::Json> ask(const Context& context, const Need need,
   }
   lock.unlock();
   if (!inquiry->round_trip) {
-    return std::unexpected(failure("this call cannot ask the client anything"));
+    return scrydantic::fail("this call cannot ask the client anything");
   }
   Result<std::string> answer = inquiry->round_trip(method, params);
   if (!answer) {
@@ -123,7 +119,7 @@ Elicitation::form(const std::string_view message,
                   const scrydantic::Json& requested_schema,
                   const std::string_view key) const {
   if (context_ == nullptr) {
-    return std::unexpected(failure("no client to ask"));
+    return scrydantic::fail("no client to ask");
   }
   std::string params{R"({"message":)"};
   params += scrydantic::escape_json_string(message);
@@ -151,7 +147,7 @@ Elicitation::form(const std::string_view message,
 Result<SamplingResult> Sampling::create(const SamplingRequest& request,
                                         const std::string_view key) const {
   if (context_ == nullptr) {
-    return std::unexpected(failure("no client to ask"));
+    return scrydantic::fail("no client to ask");
   }
   Result<scrydantic::Json> params = scrydantic::encode(request);
   if (!params) {
@@ -186,7 +182,7 @@ Result<SamplingResult> Sampling::create(const SamplingRequest& request,
 
 Result<std::vector<Root>> Roots::list(const std::string_view key) const {
   if (context_ == nullptr) {
-    return std::unexpected(failure("no client to ask"));
+    return scrydantic::fail("no client to ask");
   }
   Result<scrydantic::Json> answer =
       detail::ask(*context_, detail::Need::roots, key, "roots/list", "{}");
