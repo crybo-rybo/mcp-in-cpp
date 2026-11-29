@@ -11,6 +11,7 @@
 #include <future>
 #include <mcp/client.hpp>
 #include <mcp/mcp.hpp>
+#include <meta>
 #include <mutex>
 #include <optional>
 #include <semaphore>
@@ -36,6 +37,27 @@ struct Forecast {
 
 [[= mcp::tool{"List the cities"}]] inline std::vector<std::string> cities() {
   return {"Lima", "Oslo"};
+}
+
+[[= mcp::tool{"Give the outlook for a city"}]] inline std::string
+    outlook(std::string city = "Oslo", const std::int32_t days = 2) {
+  return city + " for " + std::to_string(days) + " days";
+}
+
+struct Window {
+  std::int32_t days{3};
+};
+
+[[= mcp::tool{"Measure a window of days"}]] inline std::int32_t
+    width(const Window window) {
+  return window.days;
+}
+
+[[= mcp::tool{"Count to three"}]] inline std::int32_t three(mcp::Progress progress) {
+  for (std::int32_t step = 1; step <= 3; ++step) {
+    progress.report(step, 3);
+  }
+  return 3;
 }
 
 [[= mcp::tool{"Describe a picture"}]] inline mcp::Content picture() {
@@ -78,7 +100,50 @@ inline int expected{0};
 
 } // namespace zoo
 
+// A declaration alone, which no server here offers.
+namespace unsent {
+
+struct Window {
+  std::int32_t days{3};
+};
+
+[[= mcp::tool{"Measure a span"}]] std::int32_t span(Window window = {.days = 5});
+
+} // namespace unsent
+
 namespace {
+
+// Whether a tool's typed call compiles without its arguments: with nothing,
+// with the call's options alone, and with an empty argument list.
+template <std::meta::info Function>
+concept called_bare = requires(mcp::Client& client) { client.call<Function>(); };
+template <std::meta::info Function>
+concept called_with_options =
+    requires(mcp::Client& client, const mcp::CallOptions& options) {
+      client.call<Function>(options);
+    };
+template <std::meta::info Function>
+concept called_braced = requires(mcp::Client& client, const mcp::CallOptions& options) {
+  client.call<Function>({});
+  client.call<Function>({}, options);
+};
+
+static_assert(called_bare<^^zoo::cities> && called_with_options<^^zoo::cities> &&
+              called_braced<^^zoo::cities>);
+// Parameters that the server supplies, and those with a default argument, are
+// not the caller's to give.
+static_assert(called_bare<^^zoo::wait_for_cancel> && called_bare<^^zoo::three> &&
+              called_bare<^^sample::revision>);
+static_assert(called_bare<^^sample::greet> && called_with_options<^^zoo::outlook> &&
+              called_bare<^^zoo::width>);
+// A tool that requires an argument needs it.
+static_assert(!called_bare<^^sample::add> && !called_with_options<^^sample::add>);
+static_assert(!called_bare<^^zoo::forecast> && !called_with_options<^^zoo::forecast>);
+static_assert(!called_bare<^^sample::count> && !called_with_options<^^sample::count>);
+// So does one whose lone aggregate parameter has a default argument, which the
+// server never uses.
+static_assert(!called_bare<^^unsent::span> && !called_with_options<^^unsent::span> &&
+              called_braced<^^unsent::span>);
 
 constexpr auto patience = 10s;
 
@@ -240,6 +305,67 @@ TEST_CASE("a tool is called with types, by its declaration or by name") {
     REQUIRE_FALSE(too_long.has_value());
     CHECK(too_long.error().fault == mcp::Fault::tool);
   }
+}
+
+TEST_CASE("a tool that requires no argument is called without them") {
+  std::vector<std::string> log;
+  const mcp::Server server = zoo_server(log);
+  for (const mcp::Era era : eras) {
+    mcp::Reply<mcp::Client> client = mcp::connect(server, options(era));
+    REQUIRE(client.has_value());
+
+    CHECK(client->call<^^zoo::cities>() == std::vector<std::string>{"Lima", "Oslo"});
+    CHECK(client->call<^^sample::nothing>().has_value());
+    // A tool whose only parameter the server supplies.
+    CHECK(client->call<^^sample::revision>() == client->server().protocol_version);
+    // Default arguments are the server's to fill in.
+    CHECK(client->call<^^sample::greet>() == "hello world");
+    CHECK(client->call<^^zoo::outlook>() == "Oslo for 2 days");
+    // A lone aggregate goes as its default member initializers make it.
+    CHECK(client->call<^^zoo::width>() == 3);
+
+    // The forms with arguments mean what they meant.
+    CHECK(client->call<^^zoo::outlook>({}) == "Oslo for 2 days");
+    CHECK(client->call<^^zoo::outlook>({}, {}) == "Oslo for 2 days");
+    CHECK(client->call<^^zoo::outlook>({.city = "Lima", .days = std::nullopt}) ==
+          "Lima for 2 days");
+    CHECK(client->call<^^zoo::outlook>({.city = "Lima", .days = 5}) ==
+          "Lima for 5 days");
+  }
+}
+
+TEST_CASE("a call without arguments takes the call's options") {
+  std::vector<std::string> log;
+  const mcp::Server server = zoo_server(log);
+  for (const mcp::Era era : eras) {
+    mcp::Reply<mcp::Client> client = mcp::connect(server, options(era));
+    REQUIRE(client.has_value());
+    std::vector<mcp::ProgressReport> reports;
+    const auto keep = [&reports](const mcp::ProgressReport& report) {
+      reports.push_back(report);
+    };
+
+    const mcp::CallOptions watched{.progress = keep};
+    CHECK(client->call<^^zoo::three>(watched) == 3);
+    CHECK(reports.size() == 3);
+    reports.clear();
+    CHECK(client->call<^^zoo::three>(mcp::CallOptions{.progress = keep}) == 3);
+    CHECK(reports.size() == 3);
+    reports.clear();
+    CHECK(client->call<^^zoo::three>({}, watched) == 3);
+    REQUIRE(reports.size() == 3);
+    CHECK(reports.back().progress == 3.0);
+    CHECK(reports.back().total == 3.0);
+  }
+
+  mcp::Reply<mcp::Client> client = mcp::connect(server, options(mcp::Era::modern));
+  REQUIRE(client.has_value());
+  const mcp::Reply<std::string> called =
+      client->call<^^zoo::wait_for_cancel>(mcp::CallOptions{.timeout = 300ms});
+  REQUIRE_FALSE(called.has_value());
+  CHECK(called.error().fault == mcp::Fault::timeout);
+  CHECK(zoo::started.try_acquire_for(patience));
+  CHECK(zoo::stopped.try_acquire_for(patience));
 }
 
 TEST_CASE("a tool that returns content blocks gives them as they are") {

@@ -13,6 +13,8 @@
 ///         client->call_tool("forecast", mcp::Json{R"({"city":"Oslo"})"});
 ///     mcp::Reply<weather::Forecast> forecast =
 ///         client->call<^^weather::forecast>({.city = "Oslo", .days = 3});
+///     mcp::Reply<std::vector<std::string>> cities =
+///         client->call<^^weather::cities>();
 ///
 /// Nothing a server sends and nothing a transport does makes a client throw:
 /// every call returns a Reply. Calls block, and several threads may call one
@@ -402,6 +404,54 @@ consteval Annotation carried(const std::meta::info function, const Annotation no
   return carries(function, ^^Annotation) ? annotation_of<Annotation>(function) : none;
 }
 
+// Whether a typed call of `function` may leave out its arguments: no field of
+// them is required, so an object of their defaults stands for them, and a
+// default argument the call leaves out is the server's to fill in. A lone
+// aggregate parameter with a default argument does not qualify: the aggregate
+// is the whole argument object, which the server is always given, so that
+// default argument is never used, and leaving the arguments out would not
+// mean what it means in C++.
+template <typename Arguments>
+consteval bool leaves_out(const std::meta::info function) {
+  for (const scrydantic::FieldDescriptor& field : scrydantic::fields_v<Arguments>) {
+    if (field.required) {
+      return false;
+    }
+  }
+  if (!std::meta::is_function(function)) {
+    return true;
+  }
+  for (const std::meta::info parameter : std::meta::parameters_of(function)) {
+    if (std::meta::has_default_argument(parameter) &&
+        std::meta::dealias(std::meta::remove_cvref(std::meta::type_of(parameter))) ==
+            std::meta::dealias(^^Arguments)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether a typed read of `function` may leave out its arguments: as for a
+// call, and the URI has no variable, which would have no value to fill it. A
+// function that does not carry mcp::resource qualifies, so that read() itself
+// reports it.
+template <typename Arguments>
+consteval bool read_leaves_out(const std::meta::info function) {
+  if (!carries(function, ^^resource)) {
+    return true;
+  }
+  return leaves_out<Arguments>(function) &&
+         !is_uri_template(annotation_of<resource>(function).uri.view());
+}
+
+// Whether a typed prompt of `function` may leave out its arguments, as a call
+// may. A function that does not carry mcp::prompt qualifies, so that prompt()
+// itself reports it.
+template <typename Arguments>
+consteval bool prompt_leaves_out(const std::meta::info function) {
+  return !carries(function, ^^mcp::prompt) || leaves_out<Arguments>(function);
+}
+
 // Why a typed read cannot read `function`, or empty.
 template <typename Arguments>
 consteval std::string_view read_problem(const std::meta::info function) {
@@ -581,7 +631,8 @@ public:
   /// declaration's: the arguments are the parameters the server does not
   /// supply itself, such as an mcp::Progress or a std::stop_token, and the
   /// result is what the function returns, a Result unwrapped, and nothing for
-  /// a function that returns void or Status. Otherwise it is call<T>().
+  /// a function that returns void or Status. Otherwise it is call<T>(). A tool
+  /// that requires no argument may be called without them, as below.
   /// @tparam Function Reflection of a function that carries mcp::tool.
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
@@ -594,6 +645,38 @@ public:
     return call<typename[:detail::call_value_of(Function):]>(described[0].name,
                                                              arguments, options);
   }
+
+  /// Calls a tool by its declaration without arguments, as `call<^^f>()` or
+  /// `call<^^f>(options)`, which are `call<^^f>({}, options)`.
+  ///
+  /// It is for a tool that requires no argument: one whose parameters are
+  /// only those the server supplies itself and those with a default argument,
+  /// which the server fills in. A tool whose one parameter is an aggregate
+  /// with a default argument needs the aggregate, since the server never uses
+  /// that default argument. A tool that requires an argument does not compile
+  /// without it.
+  /// @tparam Function Reflection of a function that carries mcp::tool.
+  /// @tparam Options Leave deduced: mcp::CallOptions, or none.
+  /// @tparam Binding Leave defaulted: the function as the calling translation
+  /// unit declares it.
+  template <std::meta::info Function, std::same_as<CallOptions>... Options,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(sizeof...(Options) <= 1 &&
+             detail::leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+                 Function))
+  Reply<typename[:detail::call_value_of(Function):]> call(const Options&... options) {
+    return call<Function, Binding>({}, options...);
+  }
+
+  // A tool that requires an argument, without its arguments.
+  template <std::meta::info Function, std::same_as<CallOptions>... Options,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(sizeof...(Options) <= 1 &&
+             !detail::leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+                 Function))
+  Reply<typename[:detail::call_value_of(Function):]> call(const Options&...) =
+      delete ("call<^^f>() leaves out the arguments of a tool that requires none; "
+              "this tool requires an argument, so give them: call<^^f>({...})");
 
   /// The resources the server offers, from every page of its list. A list
   /// that does not end within 1000 pages fails with Fault::protocol.
@@ -639,7 +722,9 @@ public:
   /// values. Arguments that the URI cannot carry, such as an object, an empty
   /// value, or a `{+name}` value that would read back otherwise, fail with
   /// Fault::protocol, unsent. The result is what the function returns, a
-  /// Result unwrapped, read as read<T>() reads it.
+  /// Result unwrapped, read as read<T>() reads it. A resource without
+  /// variables whose function requires no argument may be read without them,
+  /// as below.
   /// @tparam Function Reflection of a function that carries mcp::resource.
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
@@ -664,6 +749,37 @@ public:
     return read<typename[:detail::read_value_of(Function):]>(*uri, options);
   }
 
+  /// Reads a resource by its declaration without arguments, as `read<^^f>()`
+  /// or `read<^^f>(options)`, which are `read<^^f>({}, options)`.
+  ///
+  /// It is for a resource whose URI has no variable and whose function
+  /// requires no argument, as call<^^f>() is for a tool. A resource that
+  /// needs an argument does not compile without it.
+  /// @tparam Function Reflection of a function that carries mcp::resource.
+  /// @tparam Options Leave deduced: mcp::CallOptions, or none.
+  /// @tparam Binding Leave defaulted: the function as the calling translation
+  /// unit declares it.
+  template <std::meta::info Function, std::same_as<CallOptions>... Options,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(
+        sizeof...(Options) <= 1 &&
+        detail::read_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+            Function))
+  Reply<typename[:detail::read_value_of(Function):]> read(const Options&... options) {
+    return read<Function, Binding>({}, options...);
+  }
+
+  // A resource that requires an argument, without its arguments.
+  template <std::meta::info Function, std::same_as<CallOptions>... Options,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(sizeof...(Options) <= 1 &&
+             !detail::read_leaves_out<
+                 scrydantic::arguments_t<Function, Context, Binding>>(Function))
+  Reply<typename[:detail::read_value_of(Function):]> read(const Options&...) =
+      delete ("read<^^f>() leaves out the arguments of a resource that requires none; "
+              "this resource requires an argument, such as a variable of its URI, so "
+              "give them: read<^^f>({...})");
+
   /// The prompts the server offers, from every page of their list, as
   /// list_resources() reads it.
   Reply<std::vector<Prompt>> list_prompts(const CallOptions& options = {});
@@ -687,7 +803,8 @@ public:
   /// server's binding reads back: a string as it is, and a number or a boolean
   /// as JSON spells it. An argument left empty, as a default argument may be,
   /// is not sent. One that is not text, a number or a boolean fails with
-  /// Fault::protocol, unsent.
+  /// Fault::protocol, unsent. A prompt that requires no argument may be
+  /// rendered without them, as below.
   /// @tparam Function Reflection of a function that carries mcp::prompt.
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
@@ -711,6 +828,36 @@ public:
     }
     return get_prompt(name, *texts, options);
   }
+
+  /// Renders a prompt by its declaration without arguments, as
+  /// `prompt<^^f>()` or `prompt<^^f>(options)`, which are
+  /// `prompt<^^f>({}, options)`.
+  ///
+  /// It is for a prompt that requires no argument, as call<^^f>() is for a
+  /// tool. A prompt that requires an argument does not compile without it.
+  /// @tparam Function Reflection of a function that carries mcp::prompt.
+  /// @tparam Options Leave deduced: mcp::CallOptions, or none.
+  /// @tparam Binding Leave defaulted: the function as the calling translation
+  /// unit declares it.
+  template <std::meta::info Function, std::same_as<CallOptions>... Options,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(
+        sizeof...(Options) <= 1 &&
+        detail::prompt_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+            Function))
+  Reply<PromptResult> prompt(const Options&... options) {
+    return prompt<Function, Binding>({}, options...);
+  }
+
+  // A prompt that requires an argument, without its arguments.
+  template <std::meta::info Function, std::same_as<CallOptions>... Options,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(sizeof...(Options) <= 1 &&
+             !detail::prompt_leaves_out<
+                 scrydantic::arguments_t<Function, Context, Binding>>(Function))
+  Reply<PromptResult> prompt(const Options&...) =
+      delete ("prompt<^^f>() leaves out the arguments of a prompt that requires none; "
+              "this prompt requires an argument, so give them: prompt<^^f>({...})");
 
   /// Asks the server to suggest values for an argument of a prompt, as a
   /// person types it.

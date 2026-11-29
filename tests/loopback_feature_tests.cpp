@@ -9,6 +9,7 @@
 #include <map>
 #include <mcp/client.hpp>
 #include <mcp/mcp.hpp>
+#include <meta>
 #include <mutex>
 #include <optional>
 #include <scrydantic/scrydantic.hpp>
@@ -122,9 +123,59 @@ struct Name {
   return "done";
 }
 
+[[= mcp::resource{.uri = "shelf://count"}]] inline std::string
+    tally(const std::int32_t books = 3) {
+  return std::to_string(books) + " books";
+}
+
+[[= mcp::prompt{"Suggest books"}]] inline std::string
+    suggest(std::string genre = "poetry", const std::int32_t count = 2) {
+  return "Suggest " + std::to_string(count) + " " + genre + " books.";
+}
+
 } // namespace shelf
 
+// A declaration alone, which no server here offers.
+namespace unsent {
+
+[[= mcp::resource{.uri = "shelf://ages/{age}"}]] std::string aged(std::int32_t age = 1);
+
+} // namespace unsent
+
 namespace {
+
+// Whether a typed read or prompt compiles without its arguments: with nothing,
+// and with the call's options alone.
+template <std::meta::info Function>
+concept read_bare = requires(mcp::Client& client) { client.read<Function>(); };
+template <std::meta::info Function>
+concept read_with_options =
+    requires(mcp::Client& client, const mcp::CallOptions& options) {
+      client.read<Function>(options);
+    };
+template <std::meta::info Function>
+concept prompted_bare = requires(mcp::Client& client) { client.prompt<Function>(); };
+template <std::meta::info Function>
+concept prompted_with_options =
+    requires(mcp::Client& client, const mcp::CallOptions& options) {
+      client.prompt<Function>(options);
+    };
+
+static_assert(read_bare<^^shelf::about> && read_with_options<^^shelf::about>);
+// Parameters that the server supplies, and those with a default argument, are
+// not the caller's to give.
+static_assert(read_bare<^^shelf::noisy> && read_bare<^^shelf::secret> &&
+              read_with_options<^^shelf::tally>);
+// A variable of the URI needs a value, even one with a default argument.
+static_assert(!read_bare<^^shelf::book> && !read_with_options<^^shelf::book>);
+static_assert(!read_bare<^^unsent::aged> && !read_with_options<^^unsent::aged>);
+
+static_assert(prompted_bare<^^shelf::talk> && prompted_with_options<^^shelf::talk>);
+static_assert(prompted_bare<^^shelf::chatter> && prompted_bare<^^shelf::introduce> &&
+              prompted_with_options<^^shelf::suggest>);
+// A prompt that requires an argument needs it.
+static_assert(!prompted_bare<^^shelf::recommend> &&
+              !prompted_with_options<^^shelf::recommend>);
 
 constexpr std::array<mcp::Era, 3> eras{mcp::Era::modern, mcp::Era::legacy,
                                        mcp::Era::automatic};
@@ -440,6 +491,62 @@ TEST_CASE("a prompt is rendered by its declaration") {
     REQUIRE(discuss.has_value());
     CHECK(discuss->description == "Talk about a book");
     CHECK(discuss->messages.size() == 2);
+  }
+}
+
+TEST_CASE("a resource and a prompt that require no argument are used without them") {
+  const mcp::Server server = shelf_server();
+  for (const mcp::Era era : eras) {
+    mcp::Reply<mcp::Client> client = mcp::connect(server, options(era));
+    REQUIRE(client.has_value());
+
+    CHECK(client->read<^^shelf::about>() == "Books and covers.");
+    // A default argument is the server's to fill in.
+    CHECK(client->read<^^shelf::tally>() == "3 books");
+    CHECK(client->read<^^shelf::tally>({}) == "3 books");
+    CHECK(client->read<^^shelf::tally>({}, {}) == "3 books");
+
+    const mcp::Reply<mcp::PromptResult> discuss = client->prompt<^^shelf::talk>();
+    REQUIRE(discuss.has_value());
+    CHECK(discuss->description == "Talk about a book");
+    CHECK(discuss->messages.size() == 2);
+    const mcp::Reply<mcp::PromptResult> suggested = client->prompt<^^shelf::suggest>();
+    REQUIRE(suggested.has_value());
+    CHECK(text_of(suggested->messages.at(0)) == "Suggest 2 poetry books.");
+    const mcp::Reply<mcp::PromptResult> crime =
+        client->prompt<^^shelf::suggest>({.genre = "crime", .count = std::nullopt});
+    REQUIRE(crime.has_value());
+    CHECK(text_of(crime->messages.at(0)) == "Suggest 2 crime books.");
+  }
+}
+
+TEST_CASE("a read and a prompt without arguments take the call's options") {
+  const mcp::Server server = shelf_server();
+  for (const mcp::Era era : eras) {
+    INFO(static_cast<int>(era));
+    Received received;
+    mcp::Reply<mcp::Client> client =
+        mcp::connect(server, logging(received, era, mcp::LogLevel::error));
+    REQUIRE(client.has_value());
+    // Only 2026-07-28 lets one call ask for more than the session does.
+    const bool modern = client->server().era == mcp::Era::modern;
+
+    const mcp::CallOptions verbose{.log_level = mcp::LogLevel::debug};
+    CHECK(client->read<^^shelf::noisy>(verbose) == "read");
+    CHECK(received.drain() == (modern ? Logged{{mcp::LogLevel::debug, R"("opening")"},
+                                               {mcp::LogLevel::warning, R"("dusty")"}}
+                                      : Logged{}));
+    CHECK(client->read<^^shelf::noisy>({}, verbose) == "read");
+    CHECK(received.drain().size() == (modern ? 2 : 0));
+
+    REQUIRE(client
+                ->prompt<^^shelf::chatter>(
+                    mcp::CallOptions{.log_level = mcp::LogLevel::info})
+                .has_value());
+    CHECK(received.drain() ==
+          (modern ? Logged{{mcp::LogLevel::info, R"("rendering")"}} : Logged{}));
+    REQUIRE(client->prompt<^^shelf::chatter>().has_value());
+    CHECK(received.drain().empty());
   }
 }
 

@@ -798,6 +798,14 @@ TEST_CASE("request ids are unique across threads") {
   CHECK(ids.size() == 1 + threads * calls);
 }
 
+// A declaration alone, as a header shared with a server gives it.
+namespace declared {
+
+[[= mcp::tool{"Give the outlook for a city"}]] std::string
+    outlook(std::string city = "Oslo", std::int32_t days = 2);
+
+} // namespace declared
+
 namespace {
 
 struct Arguments {
@@ -863,6 +871,34 @@ TEST_CASE("a typed call decodes the structured content, or else the text") {
   const mcp::Reply<mcp::ToolResult> by_name = client.call_tool("add");
   REQUIRE(by_name.has_value());
   CHECK(by_name->is_error);
+}
+
+TEST_CASE("a typed call without arguments leaves every default argument out") {
+  for (const mcp::Era era : {mcp::Era::modern, mcp::Era::legacy}) {
+    Opened opened = open_in(era);
+    REQUIRE(opened.client.has_value());
+    opened.script->respond =
+        answering({{"tools/call", R"({"content":[{"type":"text","text":"fine"}]})"}});
+    mcp::Client& client = *opened.client;
+
+    CHECK(client.call<^^declared::outlook>() == "fine");
+    Sent sent = opened.script->sent().back();
+    CHECK(sent.name == "outlook");
+    CHECK(sent.message.find(R"("arguments":{},"name":"outlook")") != std::string::npos);
+    CHECK(sent.message.find("progressToken") == std::string::npos);
+
+    // The call's options go with it.
+    CHECK(client.call<^^declared::outlook>(mcp::CallOptions{
+              .progress = [](const mcp::ProgressReport&) {}}) == "fine");
+    sent = opened.script->sent().back();
+    CHECK(sent.message.find(R"("arguments":{},"name":"outlook")") != std::string::npos);
+    CHECK(sent.message.find("progressToken") != std::string::npos);
+
+    CHECK(client.call<^^declared::outlook>({.city = "Lima", .days = std::nullopt}) ==
+          "fine");
+    CHECK(opened.script->sent().back().message.find(
+              R"("arguments":{"city":"Lima"},"name":"outlook")") != std::string::npos);
+  }
 }
 
 TEST_CASE("a moved-from client answers every call with Fault::transport") {

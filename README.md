@@ -70,6 +70,8 @@ int main() {
   // Typed calls via shared declarations (no server definitions needed in the client).
   mcp::Reply<weather::Forecast> forecast =
       client->call<^^weather::forecast>({.city = "Oslo", .days = 3});
+  // Leave the arguments out when none is required.
+  mcp::Reply<std::vector<std::string>> cities = client->call<^^weather::cities>();
   mcp::Reply<std::vector<weather::Alert>> alerts =
       client->read<^^weather::alerts>({.city = "Oslo"});
   mcp::Reply<mcp::PromptResult> plan =
