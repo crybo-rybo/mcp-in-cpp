@@ -2318,6 +2318,24 @@ void Hub::run() {
         watch.phase = Phase::over;
         std::erase(watches, event.watch);
         call = static_cast<bool>(watch.ended);
+        // It is released on the wire before the caller hears, as a
+        // cancellation would, which then has nothing to do; a cancellation
+        // meanwhile waits as it does for a handler.
+        watch.released = true;
+        if (Client::State* const owner = state; owner != nullptr) {
+          ++users;
+          delivering = event.watch;
+          lock.unlock();
+          owner->release(watch);
+          lock.lock();
+          --users;
+          // A client closed meanwhile tells no handler.
+          call = call && !stopping;
+          if (!call) {
+            delivering.reset();
+          }
+          changed.notify_all();
+        }
       }
     } else {
       --watch.waiting;

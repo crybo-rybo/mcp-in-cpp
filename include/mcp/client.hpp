@@ -919,8 +919,9 @@ public:
   /// @param updated Receives the URI of each update.
   /// @param ended Called once, after the last update, when the subscription
   /// ends without the caller ending it: its stream ended or the server ended
-  /// it, the server's own stream is gone, or the connection is. Nothing is
-  /// sent again: subscribe again, and read the resource again, to go on.
+  /// it, the server's own stream is gone, or the connection is. By then the
+  /// client has released it on the wire, as cancel() does. Nothing is sent
+  /// again: subscribe again, and read the resource again, to go on.
   /// @return The subscription, or why it could not be made.
   Reply<Subscription> subscribe(std::string_view uri, ResourceUpdated updated,
                                 SubscriptionEnded ended,

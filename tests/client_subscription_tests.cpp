@@ -602,6 +602,54 @@ TEST_CASE("a cancellation waits for a handler that cancelled its own subscriptio
   CHECK(sent_of(script, "notifications/cancelled") == 1);
 }
 
+TEST_CASE("a subscription that ends on its own is released before the caller hears") {
+  for (const mcp::Era era : {mcp::Era::modern, mcp::Era::legacy}) {
+    INFO((era == mcp::Era::modern ? "2026-07-28" : "handshake"));
+    scripted::Opened opened = open_in(era);
+    REQUIRE(opened.client.has_value());
+    scripted::Script& script = *opened.script;
+    script.respond = agreeing;
+    const std::string_view release =
+        era == mcp::Era::modern ? "notifications/cancelled" : "resources/unsubscribe";
+    std::promise<void> entered;
+    std::promise<void> leave;
+    std::shared_future<void> leaving = leave.get_future().share();
+    bool first = true;
+    std::promise<std::size_t> released_at_end;
+    mcp::Reply<mcp::Subscription> subscription = opened.client->subscribe(
+        "zoo://feed",
+        [&](const std::string_view) {
+          if (std::exchange(first, false)) {
+            entered.set_value();
+            leaving.wait();
+          }
+        },
+        [&](const mcp::ClientError&) {
+          released_at_end.set_value(sent_of(script, release));
+        });
+    REQUIRE(subscription.has_value());
+    const std::string id = era == mcp::Era::modern
+                               ? script.await("subscriptions/listen")->id
+                               : std::string{};
+    script.deliver(updated(id, "zoo://feed"));
+    REQUIRE(entered.get_future().wait_for(updates::patience) ==
+            std::future_status::ready);
+    // The handler falls more than 1024 updates behind, which ends the
+    // subscription while the caller keeps its handle.
+    for (std::size_t index = 0; index <= 1024; ++index) {
+      script.deliver(updated(id, "zoo://feed/" + std::to_string(index)));
+    }
+    leave.set_value();
+    std::future<std::size_t> ending = released_at_end.get_future();
+    REQUIRE(ending.wait_for(updates::patience) == std::future_status::ready);
+    CHECK(ending.get() == 1);
+    CHECK_FALSE(subscription->active());
+    // Once is enough.
+    subscription->cancel();
+    CHECK(sent_of(script, release) == 1);
+  }
+}
+
 TEST_CASE("a handshake cancellation waits for resources/unsubscribe a few seconds") {
   auto script = std::make_shared<scripted::Script>();
   script->respond =
@@ -915,6 +963,8 @@ TEST_CASE("over HTTP a handshake subscription ends when the session's stream is 
   REQUIRE(why.has_value());
   CHECK(why->fault == mcp::Fault::transport);
   CHECK_FALSE(subscription->active());
+  // The server is told, though the caller keeps the handle.
+  CHECK(http.await_rpc("resources/unsubscribe").has_value());
   // Calls go on: only the stream is gone.
   CHECK(fault_of(client->subscribe("zoo://feed", inbox.updated())) ==
         mcp::Fault::transport);
