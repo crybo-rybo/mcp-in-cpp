@@ -254,6 +254,9 @@ inline constexpr scrydantic::DecodeOptions from_text{.coerce_scalars = true,
 // are the rules Scrydantic's toolbox binding has for a tool, so that the
 // members of one toolbox obey one set. `toolbox` is the null reflection for a
 // function bound without an object, which must not need one.
+//
+// A copy of scrydantic::detail::binding_problem, to be replaced by its public
+// form: https://github.com/crybo-rybo/scrydantic/issues/107
 consteval std::string member_problem(const std::meta::info function,
                                      const std::meta::info toolbox,
                                      const bool const_toolbox) {
