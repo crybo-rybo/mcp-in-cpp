@@ -386,8 +386,8 @@ public:
   /// its `subscriptions/listen` request over HTTP, and sends
   /// `notifications/cancelled` for it otherwise. In a handshake session it
   /// sends `resources/unsubscribe` for each URI that no other subscription of
-  /// the client watches, and waits for the answer as long as
-  /// ClientOptions::timeout allows.
+  /// the client watches, and waits for the answer 5 seconds at most, or
+  /// ClientOptions::timeout when that is shorter.
   ///
   /// Once it returns, the subscription's handlers are not called again, and
   /// one that was running has returned, unless it is that handler that calls

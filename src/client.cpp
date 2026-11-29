@@ -2253,6 +2253,8 @@ namespace {
 // so far behind cannot tell what it missed, so the subscription ends there,
 // and the caller subscribes again.
 constexpr std::size_t most_waiting = 1024;
+// The longest a cancellation waits for the answer to resources/unsubscribe.
+constexpr std::chrono::milliseconds unsubscribe_patience{std::chrono::seconds{5}};
 
 [[nodiscard]] ClientError client_closed() {
   return fault(Fault::transport, "the client is closed");
@@ -2657,6 +2659,13 @@ Client::State::watch_legacy(const std::shared_ptr<detail::Watch>& watch,
 }
 
 void Client::State::unwatch(const std::vector<std::string>& uris) {
+  // The answer is waited for so that the next subscribe reaches the server
+  // after it, and only so long, since a cancellation, every subscribe and
+  // cancel of the client, and the handlers when one cancels, wait meanwhile.
+  const std::chrono::milliseconds limit = limit_of({});
+  const CallOptions unsubscribing{
+      .timeout = limit.count() == 0 ? unsubscribe_patience
+                                    : std::min(limit, unsubscribe_patience)};
   const std::scoped_lock lock{watched_mutex_};
   for (const std::string& uri : uris) {
     const auto found = watched_.find(uri);
@@ -2667,7 +2676,7 @@ void Client::State::unwatch(const std::vector<std::string>& uris) {
     // The subscription has ended for the caller whatever the server answers.
     static_cast<void>(request("resources/unsubscribe",
                               wire::SubscribeParams{.meta = std::nullopt, .uri = uri},
-                              {}, {}));
+                              {}, unsubscribing));
   }
 }
 

@@ -602,6 +602,35 @@ TEST_CASE("a cancellation waits for a handler that cancelled its own subscriptio
   CHECK(sent_of(script, "notifications/cancelled") == 1);
 }
 
+TEST_CASE("a handshake cancellation waits for resources/unsubscribe a few seconds") {
+  auto script = std::make_shared<scripted::Script>();
+  script->respond =
+      scripted::answering({{"initialize", initialized_with(subscribing)}});
+  mcp::ClientOptions with = scripted::options(mcp::Era::legacy);
+  // Calls wait for ever.
+  with.timeout = 0ms;
+  mcp::Reply<mcp::Client> client = scripted::open(script, with);
+  REQUIRE(client.has_value());
+  // The server never answers resources/unsubscribe.
+  script->respond = scripted::answering({{"resources/subscribe", "{}"}});
+  Inbox inbox;
+  mcp::Reply<mcp::Subscription> subscription =
+      client->subscribe("zoo://feed", inbox.updated());
+  REQUIRE(subscription.has_value());
+  const auto started = std::chrono::steady_clock::now();
+  auto cancelling =
+      std::async(std::launch::async, [&subscription] { subscription->cancel(); });
+  const bool returned =
+      cancelling.wait_for(updates::patience) == std::future_status::ready;
+  const auto waited = std::chrono::steady_clock::now() - started;
+  // Were it still waiting, closing the client would end the wait.
+  client = std::unexpected(mcp::ClientError{});
+  cancelling.wait();
+  CHECK(returned);
+  CHECK(waited >= 4s);
+  CHECK(sent_of(*script, "resources/unsubscribe") == 1);
+}
+
 TEST_CASE("destroying a handle ends its subscription, and destroying the client ends "
           "them all quietly") {
   for (const mcp::Era era : {mcp::Era::modern, mcp::Era::legacy}) {
