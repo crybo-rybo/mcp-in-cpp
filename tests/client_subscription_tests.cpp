@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <condition_variable>
@@ -1075,6 +1076,61 @@ TEST_CASE("over HTTP a handshake subscription ends when the session's stream is 
   // Calls go on: only the stream is gone.
   CHECK(fault_of(client->subscribe("zoo://feed", inbox.updated())) ==
         mcp::Fault::transport);
+}
+
+TEST_CASE("over HTTP a session's GET that needs authorization says so") {
+  fake::Http http;
+  const auto legacy = std::make_shared<fake::Respond>(fake::serving(
+      {{"initialize", initialized_with(subscribing)}, {"resources/subscribe", "{}"}}));
+  http.answer([legacy](const fake::Request& request, fake::Exchange& exchange) {
+    if (request.method == "GET") {
+      exchange.start(401,
+                     {{.name = "WWW-Authenticate", .value = R"(Bearer realm="zoo")"}});
+      return mcp::Reply<void>{};
+    }
+    return (*legacy)(request, exchange);
+  });
+  mcp::Reply<mcp::Client> client = open_http(http, mcp::Era::legacy);
+  REQUIRE(client.has_value());
+  Inbox inbox;
+  const mcp::Reply<mcp::Subscription> refused =
+      client->subscribe("zoo://feed", inbox.updated());
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().fault == mcp::Fault::unauthorized);
+  REQUIRE(refused.error().data.has_value());
+  CHECK(refused.error().data->text == R"("Bearer realm=\"zoo\"")");
+}
+
+TEST_CASE("over HTTP a 404 to a session's GET once its stream was open ends the "
+          "session") {
+  fake::Http http;
+  Feed feed;
+  const auto legacy =
+      std::make_shared<fake::Respond>(http_server(mcp::Era::legacy, feed));
+  std::atomic<int> gets{0};
+  http.answer([&](const fake::Request& request, fake::Exchange& exchange) {
+    if (request.method == "GET" && ++gets > 1) {
+      // The server has forgotten the session.
+      exchange.start(404);
+      return mcp::Reply<void>{};
+    }
+    return (*legacy)(request, exchange);
+  });
+  mcp::Reply<mcp::Client> client = open_http(
+      http, mcp::Era::legacy, {.delay = 1ms, .attempts = 2, .listen_patience = 2s});
+  REQUIRE(client.has_value());
+  Inbox inbox;
+  mcp::Reply<mcp::Subscription> subscription =
+      client->subscribe("zoo://feed", inbox.updated(), inbox.ended());
+  REQUIRE(subscription.has_value());
+  feed.finish();
+  const std::optional<mcp::ClientError> why = inbox.await_end();
+  REQUIRE(why.has_value());
+  CHECK(why->message == "the server no longer knows the session (HTTP 404)");
+  CHECK(gets == 2);
+  const mcp::Reply<std::vector<mcp::Tool>> tools = client->list_tools();
+  REQUIRE_FALSE(tools.has_value());
+  CHECK(tools.error().message == "the server no longer knows the session (HTTP 404)");
 }
 
 // Against this library's own server, in the same process.

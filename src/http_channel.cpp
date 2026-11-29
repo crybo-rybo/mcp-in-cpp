@@ -156,6 +156,17 @@ find_header(const std::span<const HttpHeader> headers, const std::string_view na
   return join({": ", text});
 }
 
+// Why a request needs authorization, with the server's challenge as the
+// error's data when it sent one.
+[[nodiscard]] ClientError unauthorized(const std::optional<std::string>& challenge) {
+  ClientError why =
+      fault(Fault::unauthorized, "the server requires authorization (HTTP 401)");
+  if (challenge.has_value()) {
+    why.data = scrydantic::Json{.text = scrydantic::escape_json_string(*challenge)};
+  }
+  return why;
+}
+
 // One message in flight: what its POST carries, and what stops it.
 struct Exchange {
   // The request's id as JSON text, or empty for a notification or a response.
@@ -217,6 +228,8 @@ public:
   std::size_t resumed{};
   // Whether resuming the stream was given up.
   bool exhausted{};
+  // Whether a connection of the stream has opened it.
+  bool streamed{};
   std::string body;
   std::optional<std::string> challenge;
 
@@ -272,6 +285,9 @@ public:
     session_ = id;
   }
 
+  // The session is gone: the server answered 404 to a request in it.
+  void lost_session();
+
 private:
   struct Running {
     std::shared_ptr<Exchange> exchange;
@@ -299,8 +315,6 @@ private:
   bool pause(std::chrono::milliseconds delay, std::stop_token stop);
   void settle(Exchange& exchange, Receiver& receiver, const Reply<void>& sent);
   void finished(std::list<Running>::iterator slot);
-  // The session is gone: the server answered 404 to a request in it.
-  void lost_session();
   // The headers every request has from the program, and its bearer token.
   // Fails when the token cannot be sent.
   Reply<void> add_own(std::vector<HttpHeader>& headers) const;
@@ -350,13 +364,21 @@ void Receiver::start(const int code, const std::span<const HttpHeader> headers) 
       channel_->adopt_session(*session);
     }
   }
+  streamed = streamed || stream;
   if (exchange_->listen && !stream && code < 500) {
-    // The server offers no stream of its own. The client knows it before the
-    // messages held back for this GET go, such as a resources/subscribe.
-    incoming_->stream_lost(fault(
-        Fault::transport, join({"the server offers no stream of its own: it answered "
-                                "the session's GET with HTTP ",
-                                std::to_string(code)})));
+    // The client knows before the messages held back for this GET go, such
+    // as a resources/subscribe.
+    if (code == 404 && streamed) {
+      // The server had a stream to offer, so it is the session that is gone.
+      channel_->lost_session();
+    } else if (code == 401) {
+      incoming_->stream_lost(unauthorized(challenge));
+    } else {
+      incoming_->stream_lost(
+          fault(Fault::transport, join({"the server offers no stream of its own: it "
+                                        "answered the session's GET with HTTP ",
+                                        std::to_string(code)})));
+    }
   }
   channel_->heard(*exchange_);
 }
@@ -447,7 +469,7 @@ Reply<void> HttpChannel::send(const Outgoing& message) {
     }
   }
 
-  const std::scoped_lock lock{mutex_};
+  std::unique_lock lock{mutex_};
   if (closing_ || incoming_ == nullptr) {
     return std::unexpected(fault(Fault::transport, "the HTTP channel is closed"));
   }
@@ -479,7 +501,10 @@ Reply<void> HttpChannel::send(const Outgoing& message) {
     listener->version = std::move(version);
     // The messages after it wait for its status, so that what the server
     // sends on the stream is not sent before the stream is there.
-    static_cast<void>(launch(std::move(listener)));
+    if (Reply<void> started = launch(std::move(listener)); !started) {
+      lock.unlock();
+      incoming_->stream_lost(std::move(started).error());
+    }
   }
   return {};
 }
@@ -674,9 +699,10 @@ void HttpChannel::listen(Exchange& exchange) {
       failures = 0;
     } else {
       // 405, or another answer: the server offers no stream, which the
-      // receiver has told the client. A 404 says so too, from a server with no
-      // GET at the endpoint; were the session gone, the next POST would hear
-      // that.
+      // receiver has told the client. A 404 to the first GET says so too,
+      // from a server with no GET at the endpoint; were the session gone, the
+      // next POST would hear that. A 404 once the stream was open says the
+      // session is gone, and a 401 that the client is not authorized.
       return;
     }
     if (failures >= resumption_.attempts) {
@@ -782,13 +808,7 @@ void HttpChannel::settle(Exchange& exchange, Receiver& receiver,
   }
   if (status == 401) {
     if (!id.empty()) {
-      ClientError why =
-          fault(Fault::unauthorized, "the server requires authorization (HTTP 401)");
-      if (receiver.challenge.has_value()) {
-        why.data = scrydantic::Json{
-            .text = scrydantic::escape_json_string(*receiver.challenge)};
-      }
-      incoming_->failed(id, std::move(why));
+      incoming_->failed(id, unauthorized(receiver.challenge));
     }
     return;
   }
