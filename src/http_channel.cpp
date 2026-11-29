@@ -49,6 +49,8 @@ constexpr std::chrono::seconds ending_patience{5};
 // How much of an error's body a fault's message quotes.
 constexpr std::size_t most_quoted = 200;
 
+using Clock = std::chrono::steady_clock;
+
 [[nodiscard]] ClientError fault(const Fault kind, std::string message) {
   return {
       .fault = kind, .code = 0, .message = std::move(message), .data = std::nullopt};
@@ -164,6 +166,10 @@ struct Exchange {
   bool note{};
   // Whether it carried the session's id.
   bool in_session{};
+  // Whether it is the GET that listens on the session's own stream.
+  bool listen{};
+  // The revision it is sent under, or empty.
+  std::string version;
   std::vector<HttpHeader> headers;
   std::string body;
   std::stop_source stop;
@@ -183,10 +189,29 @@ public:
   // Hands one message to the client.
   void deliver(std::string_view text);
 
+  // Reads the next connection of the same stream: a GET that resumes it.
+  void reconnect();
+
+  // Whether the connection since the last reconnect() brought an event.
+  [[nodiscard]] bool progressed() const {
+    return delivered_ > 0 || events_.last_id() != id_at_start_;
+  }
+  // The id of the last event, which a GET resumes the stream after.
+  [[nodiscard]] const std::string& last_id() const { return events_.last_id(); }
+  // How long to wait before reconnecting: the server's `retry`, or `otherwise`.
+  [[nodiscard]] std::chrono::milliseconds
+  delay(const std::chrono::milliseconds otherwise) const {
+    return events_.retry().value_or(otherwise);
+  }
+
   int status{};
   bool stream{};
   bool answered{};
   bool overflowed{};
+  // How many times a GET has resumed the stream.
+  std::size_t resumed{};
+  // Whether resuming the stream was given up.
+  bool exhausted{};
   std::string body;
   std::optional<std::string> challenge;
 
@@ -195,6 +220,8 @@ private:
   Exchange* exchange_;
   Incoming* incoming_;
   EventStream events_{most_body};
+  std::size_t delivered_{};
+  std::string id_at_start_;
 };
 
 // Ignores what it is given, for a DELETE whose answer does not matter.
@@ -206,8 +233,10 @@ public:
 
 class HttpChannel final : public Channel {
 public:
-  HttpChannel(std::string url, HttpClient& http, HttpConnectOptions options)
-      : url_{std::move(url)}, http_{&http}, options_{std::move(options)} {}
+  HttpChannel(std::string url, HttpClient& http, HttpConnectOptions options,
+              const Resumption resumption)
+      : url_{std::move(url)}, http_{&http}, options_{std::move(options)},
+        resumption_{resumption} {}
 
   HttpChannel(const HttpChannel&) = delete;
   HttpChannel& operator=(const HttpChannel&) = delete;
@@ -227,7 +256,7 @@ public:
   void heard(const Exchange& exchange) {
     {
       const std::scoped_lock lock{mutex_};
-      notes_.erase(exchange.order);
+      release(exchange);
     }
     changed_.notify_all();
   }
@@ -244,9 +273,28 @@ private:
     std::thread thread;
   };
 
+  // Starts the exchange on a thread of its own. The mutex is held.
+  Reply<void> launch(std::shared_ptr<Exchange> exchange);
   void run(Exchange& exchange);
+  // Waits until the messages before this one have gone. Returns false when
+  // the exchange is stopped first.
+  bool take_turn(Exchange& exchange);
+  // Whether a message before this one still holds it back. The mutex is held.
+  [[nodiscard]] bool held(const Exchange& exchange);
+  // Lets the messages after this exchange go. The mutex is held.
+  void release(const Exchange& exchange);
+  // Reads the session's own stream for as long as the channel is open.
+  void listen(Exchange& exchange);
+  // Sends the GET that resumes a stream after its last event.
+  Reply<void> resume(const Exchange& exchange, Receiver& receiver,
+                     std::stop_token stop);
+  // Waits `delay`, or less when `stop` comes first. Returns whether it waited
+  // all of it.
+  bool pause(std::chrono::milliseconds delay, std::stop_token stop);
   void settle(Exchange& exchange, Receiver& receiver, const Reply<void>& sent);
   void finished(std::list<Running>::iterator slot);
+  // The session is gone: the server answered 404 to a request in it.
+  void lost_session();
   // The headers every request has from the program, and its bearer token.
   // Fails when the token cannot be sent.
   Reply<void> add_own(std::vector<HttpHeader>& headers) const;
@@ -255,6 +303,7 @@ private:
   std::string url_;
   HttpClient* http_;
   HttpConnectOptions options_;
+  Resumption resumption_;
   Incoming* incoming_{};
 
   std::mutex mutex_;
@@ -268,6 +317,10 @@ private:
   std::uint64_t next_order_{};
   // The notifications and responses whose status has not come.
   std::set<std::uint64_t> notes_;
+  // The GET that opens the session's stream, until its status comes, and
+  // how long the messages after it wait for that once it is sent.
+  std::optional<std::uint64_t> listening_;
+  Clock::time_point listen_deadline_{Clock::time_point::max()};
   std::list<Running> running_;
   std::vector<std::list<Running>::iterator> ended_;
 };
@@ -281,7 +334,8 @@ void Receiver::start(const int code, const std::span<const HttpHeader> headers) 
           find_header(headers, "WWW-Authenticate")) {
     challenge = std::string{*said};
   }
-  if (exchange_->method == "initialize" && success && !exchange_->modern) {
+  if (exchange_->method == "initialize" && success && !exchange_->modern &&
+      resumed == 0) {
     // The session must be known before the answer reaches the client, which
     // sends its next message as soon as it has it.
     if (const std::optional<std::string_view> session =
@@ -319,8 +373,20 @@ void Receiver::deliver(const std::string_view text) {
   if (trim(text).empty() || answered) {
     return;
   }
+  ++delivered_;
   answered = answers(text, exchange_->id);
   incoming_->message(text);
+}
+
+void Receiver::reconnect() {
+  status = 0;
+  stream = false;
+  body.clear();
+  challenge.reset();
+  ++resumed;
+  delivered_ = 0;
+  id_at_start_ = events_.last_id();
+  events_.restart();
 }
 
 Reply<void> HttpChannel::send(const Outgoing& message) {
@@ -330,6 +396,7 @@ Reply<void> HttpChannel::send(const Outgoing& message) {
   exchange->note = message.id.empty();
   exchange->modern =
       !message.protocol_version.empty() && !is_legacy(message.protocol_version);
+  exchange->version = message.protocol_version;
   exchange->body = message.message;
   std::vector<HttpHeader>& headers = exchange->headers;
   headers.push_back({.name = "Content-Type", .value = "application/json"});
@@ -346,6 +413,10 @@ Reply<void> HttpChannel::send(const Outgoing& message) {
     }
   }
   headers.insert(headers.end(), message.headers.begin(), message.headers.end());
+  // Once the handshake is done, a GET opens the session's own stream, on which
+  // the server sends what belongs to no request.
+  const bool listens = !exchange->modern && !message.protocol_version.empty() &&
+                       message.method == "notifications/initialized";
 
   const std::scoped_lock lock{mutex_};
   if (closing_ || incoming_ == nullptr) {
@@ -363,15 +434,35 @@ Reply<void> HttpChannel::send(const Outgoing& message) {
         fault(Fault::transport, join({"the client has ", std::to_string(most_in_flight),
                                       " HTTP requests in flight already"})));
   }
-  exchange->order = next_order_++;
-  if (exchange->note) {
-    notes_.insert(exchange->order);
-  }
   if (!message.protocol_version.empty()) {
     modern_ = exchange->modern;
     if (!exchange->modern) {
       legacy_version_ = message.protocol_version;
     }
+  }
+  std::string version = exchange->version;
+  if (Reply<void> launched = launch(std::move(exchange)); !launched) {
+    return launched;
+  }
+  if (listens && !session_.empty()) {
+    auto listener = std::make_shared<Exchange>();
+    listener->listen = true;
+    listener->version = std::move(version);
+    // The messages after it wait for its status, so that what the server
+    // sends on the stream is not sent before the stream is there.
+    static_cast<void>(launch(std::move(listener)));
+  }
+  return {};
+}
+
+Reply<void> HttpChannel::launch(std::shared_ptr<Exchange> exchange) {
+  exchange->order = next_order_++;
+  if (exchange->note) {
+    notes_.insert(exchange->order);
+  }
+  if (exchange->listen) {
+    listening_ = exchange->order;
+    listen_deadline_ = Clock::time_point::max();
   }
   const auto slot = running_.emplace(running_.end());
   slot->exchange = std::move(exchange);
@@ -381,7 +472,7 @@ Reply<void> HttpChannel::send(const Outgoing& message) {
       finished(slot);
     }};
   } catch (const std::system_error& error) {
-    notes_.erase(slot->exchange->order);
+    release(*slot->exchange);
     running_.erase(slot);
     return std::unexpected(fault(
         Fault::transport, join({"no thread can be started to send: ", error.what()})));
@@ -389,24 +480,59 @@ Reply<void> HttpChannel::send(const Outgoing& message) {
   return {};
 }
 
-void HttpChannel::run(Exchange& exchange) {
+bool HttpChannel::held(const Exchange& exchange) {
+  if (listening_.has_value() && Clock::now() >= listen_deadline_) {
+    // The server is slow to answer the GET; the messages go on without it.
+    listening_.reset();
+    listen_deadline_ = Clock::time_point::max();
+  }
+  return (!notes_.empty() && *notes_.begin() < exchange.order) ||
+         (listening_.has_value() && *listening_ < exchange.order);
+}
+
+void HttpChannel::release(const Exchange& exchange) {
+  notes_.erase(exchange.order);
+  if (listening_ == exchange.order) {
+    listening_.reset();
+    listen_deadline_ = Clock::time_point::max();
+  }
+}
+
+bool HttpChannel::take_turn(Exchange& exchange) {
   const std::stop_token stop = exchange.stop.get_token();
-  {
-    std::unique_lock lock{mutex_};
-    // The notifications and responses sent before this message reach the
-    // server first, so that `notifications/initialized` precedes the requests
-    // that follow it.
-    changed_.wait(lock, stop, [this, &exchange] {
-      return notes_.empty() || *notes_.begin() >= exchange.order;
-    });
-    if (stop.stop_requested()) {
-      return;
-    }
-    if (!exchange.modern && !session_.empty()) {
-      exchange.headers.push_back({.name = "Mcp-Session-Id", .value = session_});
-      exchange.in_session = true;
+  std::unique_lock lock{mutex_};
+  // The notifications and responses sent before this message reach the
+  // server first, so that `notifications/initialized` precedes the requests
+  // that follow it.
+  while (!stop.stop_requested() && held(exchange)) {
+    if (listening_.has_value() && *listening_ < exchange.order) {
+      // Looks again now and then, for the deadline set once the GET is sent.
+      const Clock::time_point until =
+          std::min(listen_deadline_, Clock::now() + std::chrono::milliseconds{50});
+      changed_.wait_until(lock, stop, until, [&] { return !held(exchange); });
+    } else {
+      changed_.wait(lock, stop, [&] { return !held(exchange); });
     }
   }
+  if (stop.stop_requested()) {
+    return false;
+  }
+  if (!exchange.modern && !session_.empty()) {
+    exchange.headers.push_back({.name = "Mcp-Session-Id", .value = session_});
+    exchange.in_session = true;
+  }
+  return true;
+}
+
+void HttpChannel::run(Exchange& exchange) {
+  if (!take_turn(exchange)) {
+    return;
+  }
+  if (exchange.listen) {
+    listen(exchange);
+    return;
+  }
+  const std::stop_token stop = exchange.stop.get_token();
   if (Reply<void> own = add_own(exchange.headers); !own) {
     if (!exchange.id.empty()) {
       incoming_->failed(exchange.id, std::move(own).error());
@@ -414,12 +540,141 @@ void HttpChannel::run(Exchange& exchange) {
     return;
   }
   Receiver receiver{*this, exchange, *incoming_};
-  const Reply<void> sent = http_->send(HttpClientRequest{.method = "POST",
-                                                         .url = url_,
-                                                         .headers = exchange.headers,
-                                                         .body = exchange.body},
-                                       receiver, stop);
+  Reply<void> sent = http_->send(HttpClientRequest{.method = "POST",
+                                                   .url = url_,
+                                                   .headers = exchange.headers,
+                                                   .body = exchange.body},
+                                 receiver, stop);
+  // Under the handshake, a request's stream that ends before its answer,
+  // after an event with an id, is resumed from there, however the connection
+  // ended. Under 2026-07-28 a stream is not resumed.
+  bool resumable = receiver.stream && !exchange.id.empty() && !exchange.modern;
+  std::size_t failures = 0;
+  while (resumable && !receiver.answered && !receiver.overflowed &&
+         !receiver.last_id().empty() && !stop.stop_requested()) {
+    if (failures >= resumption_.attempts) {
+      receiver.exhausted = true;
+      break;
+    }
+    if (!pause(receiver.delay(resumption_.delay), stop)) {
+      return;
+    }
+    receiver.reconnect();
+    sent = resume(exchange, receiver, stop);
+    if (receiver.status == 0 || receiver.status >= 500) {
+      // The server could not be reached, or failed: it is tried again.
+      ++failures;
+    } else if (receiver.stream) {
+      failures = receiver.progressed() ? 0 : failures + 1;
+    } else {
+      resumable = false;
+    }
+  }
   settle(exchange, receiver, sent);
+}
+
+void HttpChannel::listen(Exchange& exchange) {
+  const std::stop_token stop = exchange.stop.get_token();
+  if (!exchange.in_session) {
+    heard(exchange);
+    return;
+  }
+  Receiver receiver{*this, exchange, *incoming_};
+  std::size_t failures = 0;
+  for (bool first = true;; first = false) {
+    std::vector<HttpHeader> headers{
+        {.name = "Accept", .value = "text/event-stream"},
+        {.name = "MCP-Protocol-Version", .value = exchange.version}};
+    bool ended = false;
+    {
+      const std::scoped_lock lock{mutex_};
+      ended = session_.empty();
+      if (!ended) {
+        headers.push_back({.name = "Mcp-Session-Id", .value = session_});
+      }
+      if (listening_ == exchange.order) {
+        listen_deadline_ = Clock::now() + resumption_.listen_patience;
+      }
+    }
+    if (ended) {
+      heard(exchange);
+      return;
+    }
+    changed_.notify_all();
+    if (!receiver.last_id().empty()) {
+      headers.push_back({.name = "Last-Event-ID", .value = receiver.last_id()});
+    }
+    if (!add_own(headers)) {
+      heard(exchange);
+      return;
+    }
+    if (!first) {
+      receiver.reconnect();
+    }
+    const Reply<void> sent = http_->send(
+        HttpClientRequest{.method = "GET", .url = url_, .headers = headers, .body = {}},
+        receiver, stop);
+    heard(exchange);
+    const int status = receiver.status;
+    if (stop.stop_requested() || receiver.overflowed) {
+      return;
+    }
+    if (status == 0 || status >= 500 || (receiver.stream && !sent)) {
+      // The server could not be reached, failed, or broke the connection.
+      failures = receiver.progressed() ? 0 : failures + 1;
+    } else if (receiver.stream) {
+      // The server ended the stream, which it may do at any time, and is
+      // polled again.
+      failures = 0;
+    } else {
+      // 405, or another answer: the server offers no stream. A 404 says so
+      // too, from a server with no GET at the endpoint; were the session
+      // gone, the next POST would hear that.
+      return;
+    }
+    if (failures >= resumption_.attempts ||
+        !pause(receiver.delay(resumption_.delay), stop)) {
+      return;
+    }
+  }
+}
+
+Reply<void> HttpChannel::resume(const Exchange& exchange, Receiver& receiver,
+                                const std::stop_token stop) {
+  std::vector<HttpHeader> headers{{.name = "Accept", .value = "text/event-stream"}};
+  if (!exchange.version.empty()) {
+    headers.push_back({.name = "MCP-Protocol-Version", .value = exchange.version});
+  }
+  {
+    const std::scoped_lock lock{mutex_};
+    if (exchange.in_session && !session_.empty()) {
+      headers.push_back({.name = "Mcp-Session-Id", .value = session_});
+    }
+  }
+  headers.push_back({.name = "Last-Event-ID", .value = receiver.last_id()});
+  if (Reply<void> own = add_own(headers); !own) {
+    return own;
+  }
+  return http_->send(
+      HttpClientRequest{.method = "GET", .url = url_, .headers = headers, .body = {}},
+      receiver, stop);
+}
+
+bool HttpChannel::pause(const std::chrono::milliseconds delay,
+                        const std::stop_token stop) {
+  std::unique_lock lock{mutex_};
+  changed_.wait_for(lock, stop, delay, [] { return false; });
+  return !stop.stop_requested();
+}
+
+void HttpChannel::lost_session() {
+  {
+    // There is nothing left to DELETE.
+    const std::scoped_lock lock{mutex_};
+    session_.clear();
+  }
+  incoming_->closed(
+      fault(Fault::transport, "the server no longer knows the session (HTTP 404)"));
 }
 
 Reply<void> HttpChannel::add_own(std::vector<HttpHeader>& headers) const {
@@ -457,6 +712,14 @@ void HttpChannel::settle(Exchange& exchange, Receiver& receiver,
   }
   const std::string& id = exchange.id;
   const int status = receiver.status;
+  if (receiver.exhausted) {
+    incoming_->failed(
+        id, fault(Fault::transport,
+                  join({"the server ended the stream before it answered, and ",
+                        std::to_string(resumption_.attempts),
+                        " attempts in a row to resume it brought nothing"})));
+    return;
+  }
   if (status == 0) {
     if (!id.empty()) {
       incoming_->failed(id, sent ? fault(Fault::transport,
@@ -465,14 +728,8 @@ void HttpChannel::settle(Exchange& exchange, Receiver& receiver,
     }
     return;
   }
-  if (status == 404 && exchange.in_session) {
-    {
-      // There is nothing left to DELETE.
-      const std::scoped_lock lock{mutex_};
-      session_.clear();
-    }
-    incoming_->closed(
-        fault(Fault::transport, "the server no longer knows the session (HTTP 404)"));
+  if (status == 404 && exchange.in_session && receiver.resumed == 0) {
+    lost_session();
     return;
   }
   if (status == 401) {
@@ -501,7 +758,12 @@ void HttpChannel::settle(Exchange& exchange, Receiver& receiver,
   }
   const std::string code = std::to_string(status);
   ClientError why;
-  if (receiver.overflowed) {
+  if (receiver.resumed > 0 && (success || status == 404 || status == 405)) {
+    why = fault(Fault::transport,
+                join({"the server ended the stream before it answered, and answered "
+                      "HTTP ",
+                      code, " rather than resume it"}));
+  } else if (receiver.overflowed) {
     why = fault(Fault::protocol, join({"the server's response is larger than ",
                                        std::to_string(most_body >> 20U),
                                        " MiB, or does not read as an event stream"}));
@@ -525,7 +787,7 @@ void HttpChannel::settle(Exchange& exchange, Receiver& receiver,
 void HttpChannel::finished(const std::list<Running>::iterator slot) {
   {
     const std::scoped_lock lock{mutex_};
-    notes_.erase(slot->exchange->order);
+    release(*slot->exchange);
     if (!closing_) {
       ended_.push_back(slot);
     }
@@ -643,8 +905,10 @@ void HttpChannel::end_session(const std::string& session, const std::string& ver
 } // namespace
 
 std::unique_ptr<Channel> http_channel(std::string url, HttpClient& http,
-                                      HttpConnectOptions options) {
-  return std::make_unique<HttpChannel>(std::move(url), http, std::move(options));
+                                      HttpConnectOptions options,
+                                      const Resumption resumption) {
+  return std::make_unique<HttpChannel>(std::move(url), http, std::move(options),
+                                       resumption);
 }
 
 Reply<Client> connect(const std::string_view url, HttpClient& http,

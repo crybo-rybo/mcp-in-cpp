@@ -99,7 +99,8 @@ struct LogMessage {
 /// `input_required`: the client runs the handlers on the calling thread, in the
 /// order of the questions' keys, and sends the request again, as a new
 /// request, with their answers and the server's `requestState`. In a handshake
-/// session the server sends a request of its own, which the client answers on
+/// session the server sends a request of its own, while a call runs or, over
+/// HTTP, on the session's own stream at any time, which the client answers on
 /// a thread it starts for that request; 2026-07-28 has no such requests, so a
 /// server of that revision that sends one is told -32601. A handler may take
 /// as long as a person takes: while any handler runs, the time limits of the

@@ -178,14 +178,14 @@ public:
     return requests_;
   }
 
-  // The JSON-RPC methods of the requests so far, `DELETE` for a DELETE and
-  // `response` for a POSTed response.
+  // The JSON-RPC methods of the requests so far, `DELETE` for a DELETE, `GET`
+  // for a GET, and `response` for a POSTed response.
   [[nodiscard]] std::vector<std::string> methods() const {
     std::vector<std::string> out;
     for (const Request& request : requests()) {
-      out.push_back(request.method == "DELETE" ? std::string{"DELETE"}
-                    : request.rpc().empty()    ? std::string{"response"}
-                                               : request.rpc());
+      out.push_back(request.method != "POST" ? request.method
+                    : request.rpc().empty()  ? std::string{"response"}
+                                             : request.rpc());
     }
     return out;
   }
@@ -250,12 +250,17 @@ inline constexpr std::string_view tool_done =
 
 // A server that answers each request of these methods with its result, takes
 // every notification and response with 202, and answers any other request
-// with 404 and -32601. A handshake server names the session `s1`.
+// with 404 and -32601. A handshake server names the session `s1`, and offers
+// no stream of its own: a GET is answered 405.
 inline Respond serving(std::map<std::string, std::string, std::less<>> results) {
   return [results = std::move(results)](const Request& request,
                                         Exchange& exchange) -> mcp::Reply<void> {
     if (request.method == "DELETE") {
       exchange.start(204);
+      return {};
+    }
+    if (request.method == "GET") {
+      exchange.start(405);
       return {};
     }
     if (request.id().empty() || request.rpc().empty()) {

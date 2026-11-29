@@ -1,6 +1,8 @@
 // A client and a server over real sockets: the cpp-httplib HTTP client
 // against this library's own HttpEndpoint, mounted on a cpp-httplib server on
 // an ephemeral port, in each era.
+#include "http_channel.hpp"
+
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -9,11 +11,13 @@
 #include <expected>
 #include <future>
 #include <httplib.h>
+#include <mcp/channel.hpp>
 #include <mcp/client.hpp>
 #include <mcp/http_client.hpp>
 #include <mcp/httplib.hpp>
 #include <mcp/httplib_client.hpp>
 #include <mcp/mcp.hpp>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <semaphore>
@@ -21,6 +25,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -91,6 +96,10 @@ struct Guest {
          guest->content->name;
 }
 
+[[= mcp::resource{.uri = "zoo://feed", .name = "feed"}]] inline std::string feed() {
+  return "fed";
+}
+
 } // namespace socket_zoo
 
 namespace {
@@ -109,7 +118,9 @@ mcp::Server zoo_server() {
 // The server on a port of its own, served until it is stopped.
 class Served {
 public:
-  Served() : endpoint_{server_} {
+  // A quiet stream, such as a handshake client's GET, is written to often,
+  // since cpp-httplib stops serving only once each stream has been written to.
+  Served() : endpoint_{server_, {.keepalive = 100ms}} {
     mcp::mount(http_, "/mcp", endpoint_);
     port_ = http_.bind_to_any_port("127.0.0.1");
     thread_ = std::thread{[this] { http_.listen_after_bind(); }};
@@ -131,6 +142,8 @@ public:
   [[nodiscard]] std::string url() const {
     return "http://127.0.0.1:" + std::to_string(port_) + "/mcp";
   }
+
+  [[nodiscard]] const mcp::Server& server() const { return server_; }
 
 private:
   mcp::Server server_{zoo_server()};
@@ -167,6 +180,56 @@ private:
   mcp::HttplibClient inner_;
   mutable std::mutex mutex_;
   std::vector<std::string> bodies_;
+};
+
+// A channel that hands on what passes through it, and keeps what the server
+// sends, so that a test sees what reaches the client.
+class Overheard final : public mcp::Channel, public mcp::Incoming {
+public:
+  explicit Overheard(std::unique_ptr<mcp::Channel> inner) : inner_{std::move(inner)} {}
+
+  mcp::Reply<void> open(mcp::Incoming& client) override {
+    client_ = &client;
+    return inner_->open(*this);
+  }
+  mcp::Reply<void> send(const mcp::Outgoing& message) override {
+    return inner_->send(message);
+  }
+  bool abandon(const std::string_view id) override { return inner_->abandon(id); }
+  void close() override { inner_->close(); }
+
+  void message(const std::string_view text) override {
+    {
+      const std::scoped_lock lock{mutex_};
+      heard_.emplace_back(text);
+    }
+    changed_.notify_all();
+    client_->message(text);
+  }
+  void failed(const std::string_view id, mcp::ClientError why) override {
+    client_->failed(id, std::move(why));
+  }
+  void closed(mcp::ClientError why) override { client_->closed(std::move(why)); }
+
+  // Waits until a message that holds `part` has come.
+  [[nodiscard]] bool heard(const std::string_view part) const {
+    std::unique_lock lock{mutex_};
+    return changed_.wait_for(lock, patience, [&] {
+      for (const std::string& text : heard_) {
+        if (text.find(part) != std::string::npos) {
+          return true;
+        }
+      }
+      return false;
+    });
+  }
+
+private:
+  std::unique_ptr<mcp::Channel> inner_;
+  mcp::Incoming* client_{};
+  mutable std::mutex mutex_;
+  mutable std::condition_variable changed_;
+  std::vector<std::string> heard_;
 };
 
 mcp::ClientOptions options(const mcp::Era era) {
@@ -298,6 +361,37 @@ TEST_CASE("a form the server asks for is filled in over HTTP in each era") {
     CHECK(text_of(client->call_tool("book", mcp::Json{R"({"place":"Noma"})"})) ==
           "booked 2 at Noma for Ada");
   }
+}
+
+TEST_CASE("a handshake client hears the session's stream over HTTP") {
+  Served served;
+  mcp::HttplibClient http;
+  auto channel = std::make_unique<Overheard>(mcp::http_channel(served.url(), http, {}));
+  Overheard& overheard = *channel;
+  std::optional<mcp::Reply<mcp::Client>> client{
+      mcp::Client::open(std::move(channel), options(mcp::Era::legacy))};
+  REQUIRE(client->has_value());
+  // A subscription that the client has no call for. The request waits for the
+  // session's stream to open, so the update that follows its answer goes there.
+  const std::string_view subscribe =
+      R"({"jsonrpc":"2.0","id":1000,"method":"resources/subscribe",)"
+      R"("params":{"uri":"zoo://feed"}})";
+  REQUIRE(overheard
+              .send({.message = subscribe,
+                     .id = "1000",
+                     .method = "resources/subscribe",
+                     .name = "zoo://feed",
+                     .protocol_version = "2025-11-25",
+                     .headers = {}})
+              .has_value());
+  REQUIRE(overheard.heard(R"("id":1000)"));
+  served.server().resource_updated("zoo://feed");
+  CHECK(overheard.heard(R"("method":"notifications/resources/updated")"));
+  // The client goes on, and closes at once with its stream open.
+  CHECK((*client)->call<^^socket_zoo::add>({.a = 2, .b = 2}) == 4);
+  const auto before = std::chrono::steady_clock::now();
+  client.reset();
+  CHECK(std::chrono::steady_clock::now() - before < 2s);
 }
 
 TEST_CASE("a server that goes away fails the calls, and closing does not wait for it") {

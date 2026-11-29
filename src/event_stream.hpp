@@ -54,6 +54,18 @@ public:
     return !failed_;
   }
 
+  // Reads a new connection of the same stream, such as one that resumes it.
+  // What the last connection left unfinished is dropped; its last event id
+  // and its retry are kept.
+  void restart() noexcept {
+    line_.clear();
+    data_.clear();
+    type_.clear();
+    after_cr_ = false;
+    first_ = true;
+    failed_ = false;
+  }
+
   // The last event id the stream set, or empty.
   [[nodiscard]] const std::string& last_id() const noexcept { return id_; }
   // How long the stream asked a client to wait before it reconnects, if it did.

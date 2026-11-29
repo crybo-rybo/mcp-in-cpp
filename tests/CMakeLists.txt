@@ -26,6 +26,7 @@ add_executable(
   feature_tests.cpp
   http_client_tests.cpp
   http_socket_tests.cpp
+  http_stream_tests.cpp
   http_tests.cpp
   legacy_tests.cpp
   logging_tests.cpp

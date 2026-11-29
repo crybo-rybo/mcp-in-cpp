@@ -30,7 +30,7 @@ namespace mcp {
 /// One request that a client sends over HTTP. The views are valid until
 /// HttpClient::send() returns.
 struct HttpClientRequest {
-  /// The request method, such as `POST` or `DELETE`.
+  /// The request method: `POST`, `GET` or `DELETE`.
   std::string_view method;
   /// The absolute URL, such as `https://example.com/mcp`.
   std::string_view url;
@@ -68,7 +68,9 @@ public:
 ///
 /// A transport calls send() from threads of its own, one for each request it
 /// has in flight, so several calls run at once; each call waits for its own
-/// response. The HttpClient must outlive every mcp::Client opened with it.
+/// response. Under the `initialize` handshake one of them is a GET whose
+/// stream lasts as long as the client, until the server ends it or the client
+/// stops it. The HttpClient must outlive every mcp::Client opened with it.
 class HttpClient {
 public:
   virtual ~HttpClient() = default;
@@ -114,11 +116,18 @@ struct HttpConnectOptions {
 /// headers that name its method, the tool or prompt or resource it names, and
 /// the arguments that a tool's schema marks with `x-mcp-header`, and closing a
 /// request's stream cancels it. Under the `initialize` handshake the client
-/// keeps the session the server gives it, answers what the server asks on the
-/// stream of a request, cancels with `notifications/cancelled`, and ends the
-/// session with a DELETE when it closes. A session that the server no longer
-/// knows (HTTP 404) ends the client: every call then fails with
-/// Fault::transport.
+/// keeps the session the server gives it, cancels with
+/// `notifications/cancelled`, and ends the session with a DELETE when it
+/// closes. Once the handshake is done it opens the session's own stream with a
+/// GET, which a server may decline with 405, and reads it while the client
+/// lives.
+/// It answers what the server asks there and on the stream of a request, and
+/// hands notifications to its handlers wherever they come. A stream that ends
+/// before it should, after an event with an id, is resumed with a GET that
+/// names that id in `Last-Event-ID`, once the server's `retry` time has passed;
+/// a request's stream that three attempts in a row cannot resume fails its call
+/// with Fault::transport. A session that the server no longer knows (HTTP 404)
+/// ends the client: every call then fails with Fault::transport.
 ///
 /// A 4xx whose body is the request's JSON-RPC response gives that response,
 /// such as an error that names the versions a server supports. Any other

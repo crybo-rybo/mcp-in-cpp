@@ -150,7 +150,7 @@ auto client = mcp::connect("http://127.0.0.1:8000/mcp", http,
   (stateless) and `2025-11-25` / `2025-06-18` (session handshake). Passes all
   scored server scenarios in the official
   [MCP conformance suite](https://github.com/modelcontextprotocol/conformance)
-  and all client scenarios except OAuth and two `2025-11-25` GET-stream tests.
+  and all client scenarios except OAuth.
 - **Tools, resources, and prompts** — Register namespaces, single functions, or
   stateful toolboxes (`std::shared_ptr<T>`) whose member tools, resources, and
   prompts share one object. Tools return typed values (text +
@@ -172,18 +172,19 @@ auto client = mcp::connect("http://127.0.0.1:8000/mcp", http,
   protocol eras.
 - **Transports** — `mcp::serve_stdio` (concurrent worker pool), `mcp::launch`
   (POSIX subprocess lifecycle), `mcp::connect(in, out)`, `mcp::HttpEndpoint` and
-  `mcp::connect(url, http)` (JSON + SSE streaming, Host/Origin validation,
-  bearer auth hook), in-process `mcp::connect(server)` for testing, plus
-  `mcp::Connection` and `mcp::Channel` for custom transports.
+  `mcp::connect(url, http)` (JSON + SSE streaming, a session's GET stream,
+  resuming with `Last-Event-ID`, Host/Origin validation, bearer auth hook),
+  in-process `mcp::connect(server)` for testing, plus `mcp::Connection` and
+  `mcp::Channel` for custom transports.
 
 Tools run concurrently, so they must be safe to call side by side:
 `mcp::serve_stdio` runs up to eight requests at once
 (`StdioOptions::concurrency`; set it to 1 to run them in order), and an HTTP
 server that handles requests on several threads calls the endpoint from each.
 
-**Not yet implemented:** OAuth authorization flows, client-side standalone GET
-streams and change subscriptions, `2026-07-28` push notifications on
-`subscriptions/listen`, URL elicitation, and `mcp::launch` on Windows.
+**Not yet implemented:** OAuth authorization flows, client-side change
+subscriptions, `2026-07-28` push notifications on `subscriptions/listen`, URL
+elicitation, and `mcp::launch` on Windows.
 
 ## Requirements
 

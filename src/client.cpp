@@ -399,7 +399,11 @@ private:
   Reply<void> adopt_modern(std::string_view version);
 
   void answered(std::string_view text, const JsonView& document);
-  void notified(const JsonView& document, std::string_view method);
+  // Routes one notification of the server's to what receives it.
+  void notified(std::string_view text, const JsonView& document,
+                std::string_view method);
+  // Hands a progress report to the call it concerns.
+  void progressed(const JsonView& document);
   // Hands a log message to ClientOptions::log.
   void logged(std::string_view text, const JsonView& document);
   void requested(std::string_view text, const JsonView& document,
@@ -1024,10 +1028,8 @@ void Client::State::message(const std::string_view text) {
   }
   if (const std::optional<JsonView> id = document->find("id")) {
     requested(text, *document, *name, *id);
-  } else if (*name == "notifications/message") {
-    logged(text, *document);
   } else {
-    notified(*document, *name);
+    notified(text, *document, *name);
   }
 }
 
@@ -1064,11 +1066,20 @@ void Client::State::answered(const std::string_view text, const JsonView& docume
   changed_.notify_all();
 }
 
-void Client::State::notified(const JsonView& document, const std::string_view method) {
-  if (method != "notifications/progress") {
-    // Nothing else is asked for yet.
-    return;
+void Client::State::notified(const std::string_view text, const JsonView& document,
+                             const std::string_view method) {
+  // A notification reads the same on whichever stream it came: that of a call,
+  // or the server's own, such as the GET stream of an HTTP session.
+  if (method == "notifications/progress") {
+    progressed(document);
+  } else if (method == "notifications/message") {
+    logged(text, document);
   }
+  // What the server says has changed, `notifications/resources/updated` and
+  // the `list_changed` notifications, has no receiver yet.
+}
+
+void Client::State::progressed(const JsonView& document) {
   const std::optional<JsonView> params = document.find("params");
   if (!is_object(params)) {
     return;
