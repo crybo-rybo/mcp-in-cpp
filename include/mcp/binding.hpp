@@ -297,76 +297,6 @@ consteval Annotation annotation_of(const std::meta::info function) {
 inline constexpr scrydantic::DecodeOptions from_text{.coerce_scalars = true,
                                                      .coerce_structures = false};
 
-// Why `function` cannot be bound as a resource or a prompt of a toolbox of
-// class `toolbox`, `const` when `const_toolbox`, or empty when it can. These
-// are the rules Scrydantic's toolbox binding has for a tool, so that the
-// members of one toolbox obey one set. `toolbox` is the null reflection for a
-// function bound without an object, which must not need one.
-//
-// A copy of scrydantic::detail::binding_problem, to be replaced by its public
-// form: https://github.com/crybo-rybo/scrydantic/issues/107
-consteval std::string member_problem(const std::meta::info function,
-                                     const std::meta::info toolbox,
-                                     const bool const_toolbox) {
-  if (!std::meta::is_function(function) || !std::meta::is_class_member(function)) {
-    return {};
-  }
-  const bool bound = !std::meta::is_static_member(function);
-  if (toolbox == std::meta::info{}) {
-    return bound ? "is a non-static member function; add a std::shared_ptr of its "
-                   "class to the server as a toolbox"
-                 : "";
-  }
-  if (!std::meta::is_public(function)) {
-    return "is not a public member function";
-  }
-  const std::vector<std::meta::info> parameters = std::meta::parameters_of(function);
-  if (!parameters.empty() && std::meta::is_explicit_object_parameter(parameters[0])) {
-    const std::meta::info type = std::meta::dealias(std::meta::type_of(parameters[0]));
-    if (std::meta::is_rvalue_reference_type(type)) {
-      return "takes its explicit object parameter by rvalue reference, so the "
-             "toolbox cannot call it";
-    }
-    if (std::meta::is_lvalue_reference_type(type) && const_toolbox &&
-        !std::meta::is_const_type(std::meta::remove_reference(type))) {
-      return "takes its explicit object parameter by non-const reference, and the "
-             "toolbox is const";
-    }
-    const std::meta::info object =
-        const_toolbox ? std::meta::add_const(toolbox) : toolbox;
-    if (!std::meta::is_convertible_type(std::meta::add_lvalue_reference(object),
-                                        type)) {
-      return "takes an explicit object parameter that the toolbox does not "
-             "initialize";
-    }
-    return {};
-  }
-  if (bound && std::meta::is_rvalue_reference_qualified(function)) {
-    return "is &&-qualified, so the toolbox cannot call it";
-  }
-  if (bound && const_toolbox && !std::meta::is_const(function)) {
-    return "is not a const member function, and the toolbox is const";
-  }
-  return {};
-}
-
-// Why `Function` cannot be bound on an `Object`, or without one when `Object`
-// is void, as a message that names it; empty when it can.
-template <std::meta::info Function, typename Object>
-consteval std::string_view member_diagnostic() {
-  const std::meta::info toolbox =
-      std::is_void_v<Object> ? std::meta::info{}
-                             : std::meta::dealias(std::meta::remove_cv(^^Object));
-  const std::string reason = member_problem(Function, toolbox, std::is_const_v<Object>);
-  if (reason.empty()) {
-    return {};
-  }
-  const std::string text =
-      "mcp::Server::add(): " + std::string{std::meta::display_string_of(Function)} +
-      " " + reason;
-  return {std::define_static_string(text), text.size()};
-}
-
 // Calls `Function` with the arguments of one read or rendering: on `object`, or
 // without one when `Object` is void.
 template <std::meta::info Function, typename Binding, typename Object>
@@ -756,7 +686,8 @@ CompletionProviders completions_of(const std::shared_ptr<Object>& object) {
 template <std::meta::info Function, typename Binding, typename Object = void>
 BoundResource bind_resource(std::shared_ptr<Object> object = {}) {
   static constexpr resource annotation = annotation_of<resource>(Function);
-  constexpr std::string_view member = member_diagnostic<Function, Object>();
+  constexpr std::string_view member =
+      scrydantic::member_call_diagnostic<Function, Object>("mcp::Server::add");
   static_assert(member.empty(), member);
   using Arguments = scrydantic::arguments_t<Function, Context, Binding>;
   static_assert(resource_problem<Arguments>(annotation.uri.view()).empty(),
@@ -798,29 +729,13 @@ BoundResource bind_resource(std::shared_ptr<Object> object = {}) {
   }
 }
 
-// The positions in fields_v<Arguments> of the fields, in the order their
-// members are declared: a function's parameters, in their order.
-template <typename Arguments> consteval std::vector<std::size_t> declaration_order() {
-  std::vector<std::size_t> order;
-  for (const std::meta::info member : std::meta::nonstatic_data_members_of(
-           ^^Arguments, std::meta::access_context::unchecked())) {
-    std::size_t field = 0;
-    for (const std::meta::info candidate : scrydantic::field_members_v<Arguments>) {
-      if (candidate == member) {
-        order.push_back(field);
-      }
-      ++field;
-    }
-  }
-  return order;
-}
-
 // Binds a prompt function, called on `object` for a member of a toolbox, or
 // without one when `Object` is void.
 template <std::meta::info Function, typename Binding, typename Object = void>
 BoundPrompt bind_prompt(std::shared_ptr<Object> object = {}) {
   static constexpr prompt annotation = annotation_of<prompt>(Function);
-  constexpr std::string_view member = member_diagnostic<Function, Object>();
+  constexpr std::string_view member =
+      scrydantic::member_call_diagnostic<Function, Object>("mcp::Server::add");
   static_assert(member.empty(), member);
   using Arguments = scrydantic::arguments_t<Function, Context, Binding>;
   constexpr std::string_view completion =
@@ -853,9 +768,8 @@ BoundPrompt bind_prompt(std::shared_ptr<Object> object = {}) {
         },
         .completions = std::move(completions),
     };
-    static constexpr std::span<const std::size_t> order =
-        std::define_static_array(declaration_order<Arguments>());
-    for (const std::size_t position : order) {
+    // In parameter order, where fields_v lists the fields by key.
+    for (const std::size_t position : scrydantic::declaration_order_v<Arguments>) {
       const scrydantic::FieldDescriptor& field =
           scrydantic::fields_v<Arguments>[position];
       bound.arguments.push_back({.name = std::string{field.key},

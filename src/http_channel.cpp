@@ -4,7 +4,6 @@
 #include "jsonrpc.hpp"
 #include "routing.hpp"
 #include "text.hpp"
-#include "verbatim.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -99,12 +98,15 @@ find_header(const std::span<const HttpHeader> headers, const std::string_view na
 
 // Whether a message is the response to the request with this id.
 [[nodiscard]] bool answers(const std::string_view text, const std::string_view id) {
-  if (id.empty() || !scrydantic::is_valid_json(text) ||
-      verbatim::member(text, "method").has_value()) {
+  if (id.empty()) {
     return false;
   }
-  const std::optional<std::string_view> found = verbatim::member(text, "id");
-  return found == id;
+  const scrydantic::Result<JsonView> document = JsonView::parse(text);
+  if (!document || document->find("method").has_value()) {
+    return false;
+  }
+  const std::optional<JsonView> found = document->find("id");
+  return found.has_value() && found->source() == id;
 }
 
 // What a fault's message says of a body: the message of the JSON-RPC error it

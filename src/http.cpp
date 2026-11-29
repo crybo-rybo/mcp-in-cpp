@@ -27,6 +27,7 @@ namespace mcp {
 
 namespace {
 
+using jsonrpc::error_code;
 using jsonrpc::error_message;
 using jsonrpc::join;
 using scrydantic::JsonKind;
@@ -136,20 +137,6 @@ constexpr int request_cancelled = -32800;
          std::end(legacy_protocol_versions);
 }
 
-// The code of the error a response carries, or nothing for a result.
-[[nodiscard]] std::optional<std::int64_t> error_code(const std::string_view response) {
-  const scrydantic::Result<JsonView> document = JsonView::parse(response);
-  if (!document) {
-    return std::nullopt;
-  }
-  const std::optional<JsonView> error = document->find("error");
-  if (!error.has_value()) {
-    return std::nullopt;
-  }
-  const std::optional<JsonView> code = error->find("code");
-  return code.has_value() ? code->signed_integer() : std::nullopt;
-}
-
 // The status a response goes out with. Under 2026-07-28 the errors of the
 // envelope and of routing are the transport's as well as JSON-RPC's.
 [[nodiscard]] int status_of(const std::string_view response, const bool modern) {
@@ -191,7 +178,7 @@ public:
       return;
     }
     open_stream();
-    send(join({"event: message\r\ndata: ", message, "\r\n\r\n"}));
+    send_event(message);
   }
 
   // Sends a comment on an open stream, which a client ignores.
@@ -213,7 +200,7 @@ public:
       return;
     }
     if (started_) {
-      send(join({"event: message\r\ndata: ", message, "\r\n\r\n"}));
+      send_event(message);
       return;
     }
     headers.push_back(json_type);
@@ -239,6 +226,13 @@ private:
         HttpHeader{.name = "X-Accel-Buffering", .value = "no"},
     };
     out_->start(200, headers);
+  }
+
+  // An event's data ends at a line break, so the message goes on one line.
+  void send_event(const std::string_view message) {
+    std::string spare;
+    send(
+        join({"event: message\r\ndata: ", text::one_line(message, spare), "\r\n\r\n"}));
   }
 
   void send(const std::string_view data) {

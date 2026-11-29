@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <limits>
 #include <mcp/ask.hpp>
 #include <mcp/binding.hpp>
 #include <mcp/channel.hpp>
@@ -77,17 +76,6 @@ using scrydantic::JsonView;
   return true;
 }
 
-[[nodiscard]] std::optional<std::int64_t> integer_of(const JsonView& value) {
-  if (const std::optional<std::uint64_t> positive = value.unsigned_integer()) {
-    if (*positive <=
-        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-      return static_cast<std::int64_t>(*positive);
-    }
-    return std::nullopt;
-  }
-  return value.signed_integer();
-}
-
 // Reads one message of a sampling request into `messages`: one for each block
 // of its content.
 [[nodiscard]] Answered<void> read_message(const JsonView& message,
@@ -97,12 +85,12 @@ using scrydantic::JsonView;
   const std::string which = join({"message ", std::to_string(index)});
   const std::optional<JsonView> role =
       message.kind() == JsonKind::object ? message.find("role") : std::nullopt;
-  const std::optional<std::string_view> spelled =
-      role.has_value() ? role->string() : std::nullopt;
-  if (spelled != "user" && spelled != "assistant") {
+  const std::optional<Role> speaker =
+      role.has_value() ? role->string().and_then(scrydantic::enumerator_named<Role>)
+                       : std::nullopt;
+  if (!speaker.has_value()) {
     return invalid(method, join({which, " needs a role of user or assistant"}));
   }
-  const Role speaker = spelled == "user" ? Role::user : Role::assistant;
   const std::optional<JsonView> content = message.find("content");
   if (!content.has_value() ||
       (content->kind() != JsonKind::object && content->kind() != JsonKind::array)) {
@@ -117,7 +105,7 @@ using scrydantic::JsonView;
       return invalid(method, join({which, " has content this client cannot read: ",
                                    decoded.error().message}));
     }
-    messages.push_back(PromptMessage{.role = speaker, .content = std::move(*decoded)});
+    messages.push_back(PromptMessage{.role = *speaker, .content = std::move(*decoded)});
   }
   return {};
 }
@@ -167,12 +155,12 @@ Answered<FormRequest> read_form(const std::string_view params) {
   const std::optional<JsonView> message = parsed->find("message");
   const std::optional<std::string_view> text =
       message.has_value() ? message->string() : std::nullopt;
-  if (!text.has_value() || !is_object(parsed->find("requestedSchema"))) {
+  const std::optional<JsonView> schema = parsed->find("requestedSchema");
+  if (!text.has_value() || !is_object(schema)) {
     return invalid(method, "a form needs a message and a requestedSchema object");
   }
   return FormRequest{.message = std::string{*text},
-                     .schema = Json{.text = std::string{
-                                        *verbatim::member(params, "requestedSchema")}}};
+                     .schema = Json{.text = std::string{schema->source()}}};
 }
 
 std::string with_defaults(std::string content, const std::string_view schema) {
@@ -180,30 +168,23 @@ std::string with_defaults(std::string content, const std::string_view schema) {
   const scrydantic::Result<JsonView> given = JsonView::parse(content);
   const std::optional<JsonView> properties =
       form ? form->find("properties") : std::nullopt;
-  const std::optional<std::string_view> written =
-      form ? verbatim::member(schema, "properties") : std::nullopt;
-  if (!given || !is_object(properties) || !written.has_value()) {
+  if (!given || !is_object(properties)) {
     return content;
   }
   std::string added;
   for (std::size_t index = 0; index < properties->size(); ++index) {
     const std::string_view key = properties->key_at(index).value_or("");
-    const std::optional<JsonView> property = properties->find(key);
-    if (given->find(key).has_value() || !is_object(property) ||
-        !property->find("default").has_value()) {
+    const std::optional<JsonView> property = properties->value_at(index);
+    const std::optional<JsonView> value =
+        is_object(property) ? property->find("default") : std::nullopt;
+    if (given->find(key).has_value() || !value.has_value()) {
       continue;
     }
     // The default goes as the server wrote it.
-    const std::optional<std::string_view> raw = verbatim::member(*written, key);
-    const std::optional<std::string_view> value =
-        raw.has_value() ? verbatim::member(*raw, "default") : std::nullopt;
-    if (!value.has_value()) {
-      continue;
-    }
     added += ',';
     added += scrydantic::escape_json_string(key);
     added += ':';
-    added += verbatim::compact(*value);
+    added += verbatim::compact(value->source());
   }
   if (added.empty()) {
     return content;
@@ -231,7 +212,7 @@ Answered<std::string> write_form(const Answer<Json>& answer,
     }
     for (std::size_t index = 0; index < content->size(); ++index) {
       const std::string_view key = content->key_at(index).value_or("");
-      if (!is_field(*content->find(key))) {
+      if (!is_field(*content->value_at(index))) {
         return unsendable(handler, join({"field ", key,
                                          " is not a string, a number, a boolean, "
                                          "or a list of strings"}));
@@ -258,7 +239,7 @@ Answered<SamplingRequest> read_sampling(const std::string_view params) {
   const std::optional<JsonView> messages = parsed->find("messages");
   const std::optional<JsonView> tokens = parsed->find("maxTokens");
   const std::optional<std::int64_t> most =
-      tokens.has_value() ? integer_of(*tokens) : std::nullopt;
+      tokens.has_value() ? tokens->integer() : std::nullopt;
   if (!messages.has_value() || messages->kind() != JsonKind::array ||
       !most.has_value()) {
     return invalid(method, "a request needs messages and an integer maxTokens");

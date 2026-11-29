@@ -1,8 +1,11 @@
 // The JSON-RPC envelopes, written by hand: the connection and the HTTP endpoint
-// both answer with them, and the client sends them.
+// both answer with them, and the client sends them. The HTTP endpoint also reads
+// back the code of an error the connection answered with.
 #pragma once
 
+#include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <scrydantic/scrydantic.hpp>
 #include <string>
 #include <string_view>
@@ -65,6 +68,22 @@ join(const std::initializer_list<std::string_view> parts) {
                                                  const std::string_view params) {
   return join({R"({"id":)", id, R"(,"jsonrpc":"2.0","method":")", method,
                R"(","params":)", params, "}"});
+}
+
+// The code of the error a response carries, or nothing for a result.
+[[nodiscard]] inline std::optional<std::int64_t>
+error_code(const std::string_view response) {
+  const scrydantic::Result<scrydantic::JsonView> document =
+      scrydantic::JsonView::parse(response);
+  if (!document) {
+    return std::nullopt;
+  }
+  const std::optional<scrydantic::JsonView> error = document->find("error");
+  if (!error.has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<scrydantic::JsonView> code = error->find("code");
+  return code.has_value() ? code->integer() : std::nullopt;
 }
 
 } // namespace mcp::jsonrpc

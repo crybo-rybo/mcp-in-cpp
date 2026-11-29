@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using support::called;
@@ -38,6 +39,20 @@ inline std::counting_semaphore<> started{0};
 }
 
 } // namespace slow_http
+
+namespace echo_http {
+
+struct Echoed {
+  mcp::Json value;
+};
+
+[[= mcp::tool{"Return a value as it was written"}]] inline Echoed
+    echo(mcp::Json value, mcp::Progress progress) {
+  progress.report(1, 1);
+  return {.value = std::move(value)};
+}
+
+} // namespace echo_http
 
 namespace {
 
@@ -168,6 +183,32 @@ TEST_CASE("a call's progress opens an event stream that ends with the response")
                          R"("params":{"progress":1,"progressToken":"t","total":1}})"
                          "\r\n\r\nevent: message\r\ndata: " +
                              called("1", text_content("1", false), "1") + "\r\n\r\n");
+}
+
+TEST_CASE("a value written over several lines is sent on one line of its event") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^echo_http>();
+  mcp::HttpEndpoint endpoint{server};
+
+  // The value is decoded as it was written, line breaks and all, and the
+  // response that returns it goes on the stream the progress opened.
+  const Recorded response =
+      post(endpoint, modern_headers("tools/call", "echo"),
+           "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{"
+           "\"name\":\"echo\",\"arguments\":{\"value\":{\r\n  \"a\": 1\n}},"
+           "\"_meta\":{\"progressToken\":\"t\","
+           "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
+           "\"io.modelcontextprotocol/clientCapabilities\":{}}}}");
+  CHECK(response.status == 200);
+  CHECK(response.header("Content-Type") == "text/event-stream");
+  CHECK(response.body ==
+        "event: message\r\ndata: "
+        R"({"jsonrpc":"2.0","method":"notifications/progress",)"
+        R"("params":{"progress":1,"progressToken":"t","total":1}})"
+        "\r\n\r\nevent: message\r\ndata: " +
+            called("1", text_content(R"({\"value\":{\r\n  \"a\": 1\n}})", false),
+                   R"({"value":{    "a": 1 }})") +
+            "\r\n\r\n");
 }
 
 TEST_CASE("the routing headers must match the body") {

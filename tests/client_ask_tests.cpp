@@ -837,15 +837,28 @@ TEST_CASE("a session's request the client does not answer gets a JSON-RPC error"
       {"8", "tasks/get", "{}", refused("8", -32601, "Method not found: tasks/get")},
       {"9", "elicitation/create", "[]",
        refused("9", -32602, "Invalid params: params must be an object")},
+      // A role's name is exact, and its case counts.
+      {"10", "sampling/createMessage",
+       R"({"messages":[{"role":"User","content":{"type":"text","text":"?"}}],"maxTokens":5})",
+       refused("10", -32602,
+               "Invalid params: message 0 needs a role of user or assistant")},
+      {"11", "sampling/createMessage",
+       R"({"messages":[{"role":"system","content":{"type":"text","text":"?"}}],"maxTokens":5})",
+       refused("11", -32602,
+               "Invalid params: message 0 needs a role of user or assistant")},
+      {"12", "sampling/createMessage",
+       R"({"messages":[{"content":{"type":"text","text":"?"}}],"maxTokens":5})",
+       refused("12", -32602,
+               "Invalid params: message 0 needs a role of user or assistant")},
   };
   for (const Case& each : cases) {
     INFO(each.id);
     opened.script->deliver(server_request(each.id, each.method, each.params));
     CHECK(response_to(*opened.script, each.id) == each.answer);
   }
-  opened.script->deliver(R"({"jsonrpc":"2.0","id":10,"method":"ping"})");
-  CHECK(response_to(*opened.script, "10") ==
-        R"({"id":10,"jsonrpc":"2.0","result":{}})");
+  opened.script->deliver(R"({"jsonrpc":"2.0","id":13,"method":"ping"})");
+  CHECK(response_to(*opened.script, "13") ==
+        R"({"id":13,"jsonrpc":"2.0","result":{}})");
 }
 
 TEST_CASE("a modern server's request is not a question, whatever handlers are set") {

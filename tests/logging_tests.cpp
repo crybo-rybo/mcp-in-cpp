@@ -3,6 +3,7 @@
 #include "support.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <initializer_list>
 #include <mcp/mcp.hpp>
 #include <optional>
 #include <string>
@@ -76,12 +77,17 @@ TEST_CASE(
       std::vector<std::string>{message("info", "thinking"), message("error", "oh no")});
   CHECK(sent_by(connection, call_with_level("warning")) ==
         std::vector<std::string>{message("error", "oh no")});
-  CHECK(
-      connection.handle(call_with_level("loud")) ==
-      error(
-          "1", -32602,
-          R"(Invalid params: _meta[\"io.modelcontextprotocol/logLevel\"] must name a log )"
-          R"(level, such as \"info\")"));
+  // A level's name is exact, and its case counts.
+  for (const std::string_view level :
+       {"loud", "Warning", "DEBUG", "warn", "debug ", ""}) {
+    INFO(level);
+    CHECK(
+        connection.handle(call_with_level(level)) ==
+        error(
+            "1", -32602,
+            R"(Invalid params: _meta[\"io.modelcontextprotocol/logLevel\"] must name a )"
+            R"(log level, such as \"info\")"));
+  }
   // The revision has no logging/setLevel.
   CHECK(connection.handle(modern("2", "logging/setLevel", R"("level":"info")")) ==
         error("2", -32601, "Method not found: logging/setLevel"));
@@ -101,9 +107,14 @@ TEST_CASE("a session logs everything until the client sets a level") {
         support::result("2", "{}"));
   CHECK(sent_by(connection, call) ==
         std::vector<std::string>{message("error", "oh no")});
-  CHECK(connection.handle(legacy("3", "logging/setLevel", R"({"level":"loud"})")) ==
-        error("3", -32602,
-              R"(Invalid params: level must name a log level, such as \"info\")"));
+  for (const std::string_view level :
+       {"loud", "Warning", "DEBUG", "warn", "debug ", ""}) {
+    INFO(level);
+    CHECK(connection.handle(legacy("3", "logging/setLevel",
+                                   R"({"level":")" + std::string{level} + R"("})")) ==
+          error("3", -32602,
+                R"(Invalid params: level must name a log level, such as \"info\")"));
+  }
 }
 
 TEST_CASE("a server whose functions take no logger has no logging") {

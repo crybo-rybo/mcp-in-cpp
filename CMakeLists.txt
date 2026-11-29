@@ -36,16 +36,16 @@ if(
   )
 endif()
 
-# Scrydantic 0.5: an installed one if find_package() finds it, and otherwise
-# its 0.5.0 release, fetched and built here and installed beside this library.
+# Scrydantic 0.6: an installed one if find_package() finds it, and otherwise
+# its 0.6.0 release, fetched and built here and installed beside this library.
 # Set FETCHCONTENT_SOURCE_DIR_SCRYDANTIC to build against a checkout instead.
 include(FetchContent)
 FetchContent_Declare(
   scrydantic
   GIT_REPOSITORY https://github.com/crybo-rybo/scrydantic.git
-  GIT_TAG v0.5.0
+  GIT_TAG v0.6.0
   GIT_SHALLOW TRUE
-  FIND_PACKAGE_ARGS 0.5
+  FIND_PACKAGE_ARGS 0.6
 )
 set(SCRYDANTIC_INSTALL ${MCP_INSTALL})
 FetchContent_MakeAvailable(scrydantic)

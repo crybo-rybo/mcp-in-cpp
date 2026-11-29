@@ -56,6 +56,19 @@ inline std::atomic<int> arrived{0};
 
 } // namespace slow
 
+namespace written {
+
+struct Document {
+  mcp::Json value;
+};
+
+[[= mcp::tool{"Return a document written over several lines"}]] inline Document
+    document() {
+  return {.value = mcp::Json{"{\r\n  \"a\": 1\n}"}};
+}
+
+} // namespace written
+
 namespace {
 
 // An input stream that a test writes to while the server reads it, and closes
@@ -295,6 +308,20 @@ TEST_CASE("serve_stdio writes no line that holds a line break") {
   REQUIRE_FALSE(written.empty());
   CHECK(written.find('\n') == written.size() - 1);
   CHECK(written.find('\r') == std::string::npos);
+}
+
+TEST_CASE("serve_stdio writes a value that holds line breaks on one line") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^written>();
+
+  std::istringstream in{modern("1", "tools/call", R"("name":"document")") + "\n"};
+  std::ostringstream out;
+
+  CHECK(mcp::serve_stdio(server, in, out) == 0);
+  CHECK(out.str() == called("1",
+                            text_content(R"({\"value\":{\r\n  \"a\": 1\n}})", false),
+                            R"({"value":{    "a": 1 }})") +
+                         "\n");
 }
 
 TEST_CASE("serve_stdio does not serve a server that cannot be served") {

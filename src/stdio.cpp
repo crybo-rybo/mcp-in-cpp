@@ -1,4 +1,5 @@
 #include "dispatcher.hpp"
+#include "text.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -14,12 +15,15 @@ namespace mcp {
 
 namespace {
 
-// Writes whole lines to the output, one thread at a time.
+// Writes each message to the output on a line of its own, one thread at a
+// time.
 class Lines {
 public:
   explicit Lines(std::ostream& out) noexcept : out_{&out} {}
 
-  void write(const std::string_view line) {
+  void write(const std::string_view message) {
+    std::string spare;
+    const std::string_view line = text::one_line(message, spare);
     const std::scoped_lock lock{mutex_};
     *out_ << line << '\n' << std::flush;
   }

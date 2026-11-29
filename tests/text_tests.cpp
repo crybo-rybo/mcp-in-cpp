@@ -4,13 +4,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <initializer_list>
-#include <mcp/context.hpp>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
-using mcp::LogLevel;
 using mcp::text::base64_digit;
 using mcp::text::from_base64_until_pad;
 using mcp::text::from_base64_whole;
@@ -18,8 +16,8 @@ using mcp::text::iequals;
 using mcp::text::is_tchar;
 using mcp::text::is_token;
 using mcp::text::istarts_with;
-using mcp::text::log_level_named;
 using mcp::text::lower;
+using mcp::text::one_line;
 using mcp::text::trim;
 
 namespace {
@@ -164,19 +162,13 @@ TEST_CASE("from_base64_whole takes padding only at the end") {
   CHECK(from_base64_whole("Zm9v\xC3\xA9") == std::nullopt);
 }
 
-TEST_CASE("a log level is named as the protocol spells it") {
-  CHECK(log_level_named("debug") == LogLevel::debug);
-  CHECK(log_level_named("info") == LogLevel::info);
-  CHECK(log_level_named("notice") == LogLevel::notice);
-  CHECK(log_level_named("warning") == LogLevel::warning);
-  CHECK(log_level_named("error") == LogLevel::error);
-  CHECK(log_level_named("critical") == LogLevel::critical);
-  CHECK(log_level_named("alert") == LogLevel::alert);
-  CHECK(log_level_named("emergency") == LogLevel::emergency);
-  // Case counts, and other names are none.
-  CHECK(log_level_named("Warning") == std::nullopt);
-  CHECK(log_level_named("DEBUG") == std::nullopt);
-  CHECK(log_level_named("warn") == std::nullopt);
-  CHECK(log_level_named("debug ") == std::nullopt);
-  CHECK(log_level_named("") == std::nullopt);
+TEST_CASE("one_line puts a message on one line and changes none of its values") {
+  std::string spare;
+  // A message on one line already is the message itself, and not a copy.
+  const std::string_view flat = R"({"a":"b\nc"})";
+  CHECK(one_line(flat, spare).data() == flat.data());
+  CHECK(spare.empty());
+  // Each raw CR and LF becomes a space, and the escapes in a string stay.
+  CHECK(one_line("{\r\n  \"a\": \"b\\nc\",\r  \"d\": [1,\n2]\n}", spare) ==
+        R"({    "a": "b\nc",   "d": [1, 2] })");
 }

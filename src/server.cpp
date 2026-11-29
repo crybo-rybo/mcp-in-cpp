@@ -1,7 +1,6 @@
 #include "inquiry.hpp"
 #include "jsonrpc.hpp"
 #include "sha256.hpp"
-#include "text.hpp"
 #include "wire.hpp"
 
 #include <algorithm>
@@ -16,6 +15,7 @@
 #include <iostream>
 #include <iterator>
 #include <mcp/ask.hpp>
+#include <mcp/context.hpp>
 #include <mcp/server.hpp>
 #include <memory>
 #include <mutex>
@@ -210,7 +210,7 @@ open_state(const std::string_view key, const std::string_view state,
   std::unordered_map<std::string, std::string> found;
   for (std::size_t index = 0; index < answers->size(); ++index) {
     const std::string_view name = answers->key_at(index).value_or("");
-    found.emplace(name, answers->find(name)->to_json().text);
+    found.emplace(name, answers->value_at(index)->to_json().text);
   }
   return found;
 }
@@ -1086,7 +1086,7 @@ std::optional<std::string> Connection::dispatch(Request& request,
     request.modern = true;
     if (const std::optional<JsonView> level = meta->find(log_level_key)) {
       const std::optional<LogLevel> parsed =
-          level->string().and_then(text::log_level_named);
+          level->string().and_then(scrydantic::enumerator_named<LogLevel>);
       if (!parsed.has_value()) {
         return request.error(wire::invalid_params,
                              join({"Invalid params: _meta[\"", log_level_key,
@@ -1180,8 +1180,9 @@ std::string Connection::subscribe(const Request& request, const bool subscribing
 std::string Connection::set_log_level(const Request& request) {
   const std::optional<JsonView> level = request.param("level");
   const std::optional<LogLevel> parsed =
-      level.has_value() ? level->string().and_then(text::log_level_named)
-                        : std::nullopt;
+      level.has_value()
+          ? level->string().and_then(scrydantic::enumerator_named<LogLevel>)
+          : std::nullopt;
   if (!parsed.has_value()) {
     return request.error(
         wire::invalid_params,
@@ -1469,7 +1470,8 @@ Connection::prepare_inquiry(const Request& request, Call& call, const Notify& no
       const std::string_view name = responses->key_at(index).value_or("");
       // An answer the state carries was given in an earlier round, and
       // stays as it was.
-      inquiry.answers.emplace(std::string{name}, responses->find(name)->to_json().text);
+      inquiry.answers.emplace(std::string{name},
+                              responses->value_at(index)->to_json().text);
     }
   }
   return std::nullopt;
@@ -1861,7 +1863,7 @@ std::string Connection::complete(const Request& request, const Notify& notify) c
     bool strings = chosen->kind() == JsonKind::object;
     for (std::size_t index = 0; strings && index < chosen->size(); ++index) {
       const std::string_view key = chosen->key_at(index).value_or("");
-      const std::optional<JsonView> value = chosen->find(key);
+      const std::optional<JsonView> value = chosen->value_at(index);
       const std::optional<std::string_view> text =
           value.has_value() ? value->string() : std::nullopt;
       strings = text.has_value();
