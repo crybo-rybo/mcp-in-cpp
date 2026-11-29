@@ -27,6 +27,7 @@ namespace mcp {
 
 namespace {
 
+using jsonrpc::error_code;
 using jsonrpc::error_message;
 using jsonrpc::join;
 using scrydantic::JsonKind;
@@ -134,20 +135,6 @@ constexpr int request_cancelled = -32800;
 [[nodiscard]] bool is_legacy_version(const std::string_view version) noexcept {
   return std::ranges::find(legacy_protocol_versions, version) !=
          std::end(legacy_protocol_versions);
-}
-
-// The code of the error a response carries, or nothing for a result.
-[[nodiscard]] std::optional<std::int64_t> error_code(const std::string_view response) {
-  const scrydantic::Result<JsonView> document = JsonView::parse(response);
-  if (!document) {
-    return std::nullopt;
-  }
-  const std::optional<JsonView> error = document->find("error");
-  if (!error.has_value()) {
-    return std::nullopt;
-  }
-  const std::optional<JsonView> code = error->find("code");
-  return code.has_value() ? code->signed_integer() : std::nullopt;
 }
 
 // The status a response goes out with. Under 2026-07-28 the errors of the

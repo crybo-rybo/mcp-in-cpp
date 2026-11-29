@@ -29,6 +29,7 @@ add_executable(
   http_socket_tests.cpp
   http_stream_tests.cpp
   http_tests.cpp
+  jsonrpc_tests.cpp
   legacy_tests.cpp
   logging_tests.cpp
   loopback_ask_tests.cpp
