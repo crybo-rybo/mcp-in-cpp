@@ -38,7 +38,12 @@ struct Forecast {
   Sky sky{Sky::clear};
 };
 
-[[= mcp::tool{"Get the forecast for a city"}]] mcp::Result<Forecast>
+// A title and hints tell a host what a call does: this one changes nothing,
+// and reaches beyond the server, as a real forecast would.
+[[
+  = mcp::tool{"Get the forecast for a city"},
+  = mcp::tool_info{.title = "Forecast", .read_only = true, .open_world = true}
+]] mcp::Result<Forecast>
     forecast([[= mcp::description{"City name"}]] std::string city,
              [[= mcp::range{.min = 1, .max = 7}]] std::int32_t days = 1) {
   if (city.empty()) {
@@ -47,13 +52,18 @@ struct Forecast {
   return Forecast{.temperature = 21.5 - days, .sky = days > 3 ? Sky::rain : Sky::clear};
 }
 
-[[= mcp::tool{"List the cities that have a forecast"}]] std::vector<std::string>
+[[
+  = mcp::tool{"List the cities that have a forecast"},
+  = mcp::tool_info{.title = "Cities", .read_only = true, .open_world = false}
+]] std::vector<std::string>
     cities() {
   return {"Lima", "Oslo"};
 }
 
-[[= mcp::tool{"Download the archive for a city, reporting progress"}]] std::string
-    download_archive(std::string city, mcp::Progress progress) {
+[[
+  = mcp::tool{"Download the archive for a city, reporting progress"},
+  = mcp::tool_info{.title = "Download archive", .idempotent = true}
+]] std::string download_archive(std::string city, mcp::Progress progress) {
   for (int step = 1; step <= 3; ++step) {
     progress.report(step, 3.0, "downloading");
   }
@@ -89,9 +99,12 @@ struct Alert {
          ". Read the forecast first, and its alerts.";
 }
 
-[[= mcp::tool{"Watch a city for storm warnings for a number of seconds"}]] std::string
-    watch(std::string city, [[= mcp::range{.min = 0, .max = 60}]] std::int32_t seconds,
-          std::stop_token stop) {
+[[
+  = mcp::tool{"Watch a city for storm warnings for a number of seconds"},
+  = mcp::tool_info{.title = "Watch for storms", .read_only = true}
+]] std::string watch(std::string city,
+                     [[= mcp::range{.min = 0, .max = 60}]] std::int32_t seconds,
+                     std::stop_token stop) {
   // A call that the client cancels ends at once, and its result is not sent.
   std::mutex mutex;
   std::condition_variable_any changed;
@@ -110,8 +123,10 @@ class Home {
 public:
   // Asks the person before it acts. Under 2026-07-28 the call runs again with
   // the answer; in a handshake session it waits for it.
-  [[= mcp::tool{
-      "Make a city the home city, once the person confirms"}]] mcp::Result<std::string>
+  [[
+    = mcp::tool{"Make a city the home city, once the person confirms"},
+    = mcp::tool_info{.title = "Set home city", .idempotent = true, .open_world = false}
+  ]] mcp::Result<std::string>
       set_home(std::string city, mcp::Elicitation ask) {
     mcp::Result<mcp::Answer<Confirm>> answer =
         ask.form<Confirm>("Make " + city + " the home city?");

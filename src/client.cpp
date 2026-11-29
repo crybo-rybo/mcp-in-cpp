@@ -1604,6 +1604,29 @@ namespace {
 
 } // namespace
 
+ToolInfo Tool::info() const {
+  ToolInfo info{.title = title};
+  if (!annotations.has_value()) {
+    return info;
+  }
+  const scrydantic::Result<JsonView> parsed = JsonView::parse(*annotations);
+  if (!parsed || parsed->kind() != JsonKind::object) {
+    return info;
+  }
+  if (info.title.empty()) {
+    info.title = std::string{text_of(*parsed, "title").value_or("")};
+  }
+  for (const auto& [key, hint] : {std::pair{"readOnlyHint", &info.read_only},
+                                  std::pair{"destructiveHint", &info.destructive},
+                                  std::pair{"idempotentHint", &info.idempotent},
+                                  std::pair{"openWorldHint", &info.open_world}}) {
+    if (const std::optional<JsonView> value = parsed->find(key)) {
+      *hint = value->boolean();
+    }
+  }
+  return info;
+}
+
 bool ServerInfo::has(const std::string_view capability) const {
   const scrydantic::Result<JsonView> parsed = JsonView::parse(capabilities);
   if (!parsed) {

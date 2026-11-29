@@ -480,23 +480,46 @@ Server& Server::add(std::vector<scrydantic::BoundTool<Context>> tools) {
   return add_bound(std::move(tools), {});
 }
 
-Server& Server::add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
-                          const std::span<const bool> content) {
+Server& Server::annotate(const std::string_view tool, ToolInfo info) {
   if (problem_.has_value()) {
     return *this;
   }
-  if (!content.empty() && content.size() != tools.size()) {
+  const std::span<const scrydantic::BoundTool<Context>> all = tools_.tools();
+  const auto found =
+      std::ranges::find(all, tool, &scrydantic::BoundTool<Context>::name);
+  if (found == all.end()) {
+    problem_ = scrydantic::Error{};
+    problem_->message = join({"annotate() names no tool \"", tool, "\""});
+    return *this;
+  }
+  info_[static_cast<std::size_t>(found - all.begin())] = std::move(info);
+  write_tool_lists();
+  return *this;
+}
+
+Server& Server::add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
+                          const std::span<const detail::tool_facts> facts) {
+  if (problem_.has_value()) {
+    return *this;
+  }
+  if (!facts.empty() && facts.size() != tools.size()) {
     problem_ = scrydantic::Error{};
     problem_->message = "the tools bound and the tools found differ";
     return *this;
   }
   for (std::size_t position = 0; position < tools.size(); ++position) {
-    const bool blocks = !content.empty() && content[position];
-    if (blocks) {
+    const detail::tool_facts found =
+        facts.empty() ? detail::tool_facts{} : facts[position];
+    if (found.content) {
       // Content is the result itself, which has no schema to publish.
       tools[position].output_schema.reset();
     }
-    content_.push_back(blocks);
+    content_.push_back(found.content);
+    info_.push_back({.title = std::string{found.info.title.view()},
+                     .read_only = found.info.read_only.value(),
+                     .destructive = found.info.destructive.value(),
+                     .idempotent = found.info.idempotent.value(),
+                     .open_world = found.info.open_world.value()});
   }
   std::vector<scrydantic::BoundTool<Context>> all = tools_.release();
   all.insert(all.end(), std::make_move_iterator(tools.begin()),
@@ -659,11 +682,26 @@ void Server::write_tool_lists() {
   std::vector<wire::Tool> modern;
   std::vector<wire::Tool> legacy;
   legacy_structured_.clear();
-  for (const scrydantic::BoundTool<Context>& tool : tools_.tools()) {
-    modern.push_back({.name = tool.name,
-                      .description = tool.description,
-                      .input_schema = tool.input_schema,
-                      .output_schema = tool.output_schema});
+  const std::span<const scrydantic::BoundTool<Context>> tools = tools_.tools();
+  const ToolInfo none{};
+  for (std::size_t position = 0; position < tools.size(); ++position) {
+    const scrydantic::BoundTool<Context>& tool = tools[position];
+    const ToolInfo& info = position < info_.size() ? info_[position] : none;
+    std::optional<wire::ToolAnnotations> annotations;
+    if (info.read_only.has_value() || info.destructive.has_value() ||
+        info.idempotent.has_value() || info.open_world.has_value()) {
+      annotations = wire::ToolAnnotations{.read_only_hint = info.read_only,
+                                          .destructive_hint = info.destructive,
+                                          .idempotent_hint = info.idempotent,
+                                          .open_world_hint = info.open_world};
+    }
+    modern.push_back(
+        {.name = tool.name,
+         .title = info.title.empty() ? std::nullopt : std::optional{info.title},
+         .description = tool.description,
+         .input_schema = tool.input_schema,
+         .output_schema = tool.output_schema,
+         .annotations = annotations});
     // Before 2026-07-28 an output schema had to describe an object, and
     // structured content had to be one.
     const bool structured =

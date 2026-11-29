@@ -251,6 +251,11 @@ struct Tool {
   std::optional<scrydantic::Json> output_schema{};
   /// The tool's annotations object, as the server wrote it, if it gave one.
   std::optional<scrydantic::Json> annotations{};
+
+  /// The tool's title and the hints of its annotations that are booleans. The
+  /// title is `title`, or else the annotations' own `title`, as the protocol
+  /// ranks them. What is malformed or unknown is passed over.
+  [[nodiscard]] ToolInfo info() const;
 };
 
 /// What a tool call returned.

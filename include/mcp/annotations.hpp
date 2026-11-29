@@ -1,11 +1,15 @@
 /// @file
-/// The annotations that make a function a resource or a prompt. A tool is
-/// marked with mcp::tool, which is Scrydantic's own. Each marks a free function,
-/// or a member function of a class whose shared object a server adds as a
-/// toolbox.
+/// The annotations that make a function a resource or a prompt, and the one
+/// that gives a tool a title and hints. A tool is marked with mcp::tool, which
+/// is Scrydantic's own. Each marks a free function, or a member function of a
+/// class whose shared object a server adds as a toolbox.
 #pragma once
 
+#include <concepts>
+#include <cstdint>
 #include <meta>
+#include <optional>
+#include <string>
 #include <string_view>
 
 namespace mcp {
@@ -77,6 +81,68 @@ struct prompt {
   static_text name{""};
   /// A title for people. Empty means none.
   static_text title{""};
+};
+
+/// A hint of mcp::tool_info: true, false, or, by default, not given. It is set
+/// from a `bool`.
+struct hint {
+  constexpr hint() noexcept = default;
+  // NOLINTNEXTLINE(google-explicit-constructor)
+  consteval hint(const std::same_as<bool> auto given) noexcept
+      : state{given ? yes : no} {}
+
+  /// The hint, or nothing when it was not given.
+  [[nodiscard]] constexpr std::optional<bool> value() const noexcept {
+    return state == unset ? std::nullopt : std::optional<bool>{state == yes};
+  }
+
+  static constexpr std::uint8_t unset = 0;
+  static constexpr std::uint8_t no = 1;
+  static constexpr std::uint8_t yes = 2;
+  /// unset, no or yes. It is public because an annotation's members must be.
+  std::uint8_t state{unset};
+};
+
+/// Gives a tool a title for people, and hints about what a call does that a
+/// host reads to decide whether to ask the user first. It goes beside
+/// mcp::tool, on a free function or on a member function of a toolbox.
+///
+///     [[= mcp::tool{"Delete a file"},
+///       = mcp::tool_info{.title = "Delete file", .destructive = true}]]
+///     mcp::Status remove(std::string path);
+///
+/// A hint that is not given is not sent, and a host assumes what the protocol
+/// says: that the tool may change things, destructively and not idempotently,
+/// and that it reaches beyond the server. Hints guide a host; they promise
+/// nothing it can check. Server::annotate() sets the same for a tool bound by
+/// hand.
+struct tool_info {
+  /// A title for people. Empty means none.
+  static_text title{""};
+  /// The tool changes nothing.
+  hint read_only{};
+  /// What the tool changes, it may destroy, rather than only add to. It
+  /// matters only for a tool that is not read-only.
+  hint destructive{};
+  /// A second call with the same arguments changes nothing more. It matters
+  /// only for a tool that is not read-only.
+  hint idempotent{};
+  /// The tool reaches things outside the server, as a web search does.
+  hint open_world{};
+};
+
+/// A tool's title and hints at run time: what mcp::tool_info gives, what
+/// Server::annotate() takes, and what a client reads from a server's list.
+struct ToolInfo {
+  /// A title for people, or empty for none.
+  std::string title{};
+  /// Each hint of mcp::tool_info, or nothing when it is not given.
+  std::optional<bool> read_only{};
+  std::optional<bool> destructive{};
+  std::optional<bool> idempotent{};
+  std::optional<bool> open_world{};
+
+  friend bool operator==(const ToolInfo&, const ToolInfo&) = default;
 };
 
 } // namespace mcp

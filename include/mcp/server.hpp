@@ -63,23 +63,41 @@ consteval bool returns_content(const std::meta::info function) {
   return false;
 }
 
-// Whether binding `entity` has tools to bind: a namespace or a toolbox class
-// that declares any, or a tool function.
-consteval bool has_tools(const std::meta::info entity) {
-  if (std::meta::is_namespace(entity)) {
-    return !scrydantic::annotated_functions_of(entity, ^^scrydantic::tool).empty();
-  }
-  if (std::meta::is_type(entity)) {
-    const std::meta::info toolbox = toolbox_class(entity);
-    return toolbox != std::meta::info{} &&
-           !scrydantic::annotated_functions_of(toolbox, ^^scrydantic::tool).empty();
-  }
+// Whether a function carries mcp::tool, by its annotations alone.
+consteval bool is_tool(const std::meta::info function) {
   return std::ranges::any_of(
-      std::meta::annotations_of(entity), [](const std::meta::info note) {
+      std::meta::annotations_of(function), [](const std::meta::info note) {
         const std::meta::info type = std::meta::type_of(note);
         return std::meta::has_template_arguments(type) &&
                std::meta::template_of(type) == ^^scrydantic::tool;
       });
+}
+
+// The functions of `entity` that carry `annotation`: those of a namespace or a
+// toolbox class, in declaration order, or the one function, if it carries it.
+// `annotation` may be the mcp::tool template.
+consteval std::vector<std::meta::info> carrying(const std::meta::info entity,
+                                                const std::meta::info annotation) {
+  const std::meta::info scope =
+      std::meta::is_namespace(entity) ? entity : toolbox_class(entity);
+  if (scope != std::meta::info{}) {
+    return scrydantic::annotated_functions_of(scope, annotation);
+  }
+  if (!std::meta::is_function(entity)) {
+    return {};
+  }
+  const bool carries =
+      annotation == ^^scrydantic::tool
+          ? is_tool(entity)
+          : !std::meta::annotations_of_with_type(entity, annotation).empty();
+  return carries ? std::vector<std::meta::info>{entity}
+                 : std::vector<std::meta::info>{};
+}
+
+// Whether binding `entity` has tools to bind: a namespace or a toolbox class
+// that declares any, or a tool function.
+consteval bool has_tools(const std::meta::info entity) {
+  return !carrying(entity, ^^scrydantic::tool).empty();
 }
 
 // Whether any function that add<Entity>() binds takes an mcp::Logger.
@@ -107,21 +125,47 @@ consteval bool takes_logger(const std::meta::info entity) {
   });
 }
 
-// For each tool that binding `entity` binds, in order: whether it returns
-// mcp::Content. `entity` is a namespace, a toolbox class, or one function.
-consteval std::vector<bool> content_results(const std::meta::info entity) {
-  std::vector<bool> marks;
-  const std::meta::info scope =
-      std::meta::is_namespace(entity) ? entity : toolbox_class(entity);
-  if (scope != std::meta::info{}) {
-    for (const std::meta::info function :
-         scrydantic::annotated_functions_of(scope, ^^scrydantic::tool)) {
-      marks.push_back(returns_content(function));
-    }
-  } else if (std::meta::is_function(entity)) {
-    marks.push_back(returns_content(entity));
+// What the server needs to know of one tool beyond its binding, which travels
+// by the tool's position from where it is bound into Server::add_bound().
+struct tool_facts {
+  // Whether it returns mcp::Content.
+  bool content{};
+  // Its mcp::tool_info, or one with nothing given.
+  tool_info info{};
+};
+
+// The facts of each tool that binding `entity` binds, in order. `entity` is a
+// namespace, a toolbox class, or one function.
+consteval std::vector<tool_facts> facts_of(const std::meta::info entity) {
+  std::vector<tool_facts> facts;
+  for (const std::meta::info function : carrying(entity, ^^scrydantic::tool)) {
+    const std::vector<std::meta::info> infos =
+        std::meta::annotations_of_with_type(function, ^^tool_info);
+    facts.push_back({.content = returns_content(function),
+                     .info = infos.empty() ? tool_info{}
+                                           : std::meta::extract<tool_info>(infos[0])});
   }
-  return marks;
+  return facts;
+}
+
+// Why the mcp::tool_info that binding `entity` finds cannot be used, as a
+// message that names the function, or empty when it can.
+consteval std::string_view tool_info_diagnostic(const std::meta::info entity) {
+  for (const std::meta::info function : carrying(entity, ^^tool_info)) {
+    std::string reason;
+    if (!is_tool(function)) {
+      reason = "carries mcp::tool_info but not mcp::tool";
+    } else if (std::meta::annotations_of_with_type(function, ^^tool_info).size() > 1) {
+      reason = "carries mcp::tool_info more than once";
+    }
+    if (!reason.empty()) {
+      const std::string text =
+          "mcp::Server::add(): " + std::string{std::meta::display_string_of(function)} +
+          " " + reason;
+      return {std::define_static_string(text), text.size()};
+    }
+  }
+  return {};
 }
 
 // Why a toolbox of type `Toolbox` cannot be added, or empty when it can. What
@@ -186,7 +230,8 @@ public:
   /// order, or one function that is any of them.
   ///
   /// A tool carries mcp::tool and follows the rules of scrydantic::bind(), with
-  /// mcp::Context as the call context. A resource carries mcp::resource and a
+  /// mcp::Context as the call context; mcp::tool_info beside it gives it a
+  /// title and hints. A resource carries mcp::resource and a
   /// prompt mcp::prompt; their parameters follow the same rules.
   /// @tparam Entity Reflection of a namespace or of a function.
   /// @tparam Tools, Resources, Prompts Leave defaulted: the functions as the
@@ -202,11 +247,13 @@ public:
                   "mcp::Server::add<^^T>() takes a namespace or a function; add a "
                   "std::shared_ptr of a class to bind its members as a toolbox");
     if constexpr (!std::meta::is_type(Entity)) {
+      constexpr std::string_view problem = detail::tool_info_diagnostic(Entity);
+      static_assert(problem.empty(), problem);
       logs_ = logs_ || detail::takes_logger(Entity);
       if constexpr (detail::has_tools(Entity)) {
-        static constexpr std::span<const bool> content =
-            std::define_static_array(detail::content_results(Entity));
-        add_bound(scrydantic::bind<Entity, Context, Tools>(options), content);
+        static constexpr std::span<const detail::tool_facts> facts =
+            std::define_static_array(detail::facts_of(Entity));
+        add_bound(scrydantic::bind<Entity, Context, Tools>(options), facts);
       }
       add(detail::bind_resources(Resources{}));
       add(detail::bind_prompts(Prompts{}));
@@ -237,6 +284,8 @@ public:
   Server& add(std::shared_ptr<Toolbox> toolbox, const DecodeOptions& options = {}) {
     constexpr std::string_view problem = detail::toolbox_diagnostic<Toolbox>();
     static_assert(problem.empty(), problem);
+    constexpr std::string_view info_problem = detail::tool_info_diagnostic(^^Toolbox);
+    static_assert(info_problem.empty(), info_problem);
     if constexpr (problem.empty()) {
       if (toolbox == nullptr) {
         fail("a toolbox is null");
@@ -244,9 +293,9 @@ public:
       }
       logs_ = logs_ || detail::takes_logger(^^Toolbox);
       if constexpr (detail::has_tools(^^Toolbox)) {
-        static constexpr std::span<const bool> content =
-            std::define_static_array(detail::content_results(^^Toolbox));
-        add_bound(scrydantic::bind<Context, Toolbox, Tools>(toolbox, options), content);
+        static constexpr std::span<const detail::tool_facts> facts =
+            std::define_static_array(detail::facts_of(^^Toolbox));
+        add_bound(scrydantic::bind<Context, Toolbox, Tools>(toolbox, options), facts);
       }
       add(detail::bind_resources<Toolbox>(Resources{}, toolbox));
       add(detail::bind_prompts<Toolbox>(Prompts{}, toolbox));
@@ -255,8 +304,18 @@ public:
   }
 
   /// Adds tools that are already bound, such as one built by hand around
-  /// scrydantic::bind_handler(). Their results are values, never mcp::Content.
+  /// scrydantic::bind_handler(). Their results are values, never mcp::Content,
+  /// and annotate() gives them a title and hints.
   Server& add(std::vector<scrydantic::BoundTool<Context>> tools);
+
+  /// Sets the title and hints of a tool added already, in place of what it had,
+  /// whether from mcp::tool_info or an earlier call. A name that is no tool's
+  /// makes status() fail.
+  ///
+  ///     server.annotate("lookup", {.title = "Look up", .read_only = true});
+  /// @param tool The tool's name.
+  /// @param info Its title and hints; what is empty or not given is not sent.
+  Server& annotate(std::string_view tool, ToolInfo info);
 
   /// Adds resources that are already bound.
   Server& add(std::vector<BoundResource> resources);
@@ -265,9 +324,10 @@ public:
   Server& add(std::vector<BoundPrompt> prompts);
 
   /// Whether the server can be served. It cannot when two of its tools share a
-  /// name or one has no handler, when two resources share a URI or two
-  /// prompts a name, or when a toolbox added is null; the error says which. A
-  /// Connection to such a server answers every request with an internal error.
+  /// name or one has no handler, when two resources share a URI or two prompts
+  /// a name, when annotate() named no tool, or when a toolbox added is null;
+  /// the error says which. A Connection to such a server answers every request
+  /// with an internal error.
   [[nodiscard]] Status status() const;
 
   /// Writes one line to the server's log, as the server does for a failure of
@@ -301,10 +361,10 @@ public:
 private:
   friend class Connection;
 
-  // Adds bound tools. `content` says for each whether it returns mcp::Content,
-  // or is empty when none does.
+  // Adds bound tools. `facts` holds what reflection found of each, by position,
+  // or is empty for tools bound by hand.
   Server& add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
-                    std::span<const bool> content);
+                    std::span<const detail::tool_facts> facts);
 
   // Makes status() fail with `message`, unless it fails already.
   void fail(std::string message);
@@ -341,6 +401,8 @@ private:
   std::vector<bool> legacy_structured_{};
   // For each tool, by its position: whether it returns mcp::Content.
   std::vector<bool> content_{};
+  // For each tool, by its position: its title and hints.
+  std::vector<ToolInfo> info_{};
   std::vector<BoundResource> resources_{};
   std::vector<BoundPrompt> prompts_{};
   // Whether a function of the server takes an mcp::Logger.

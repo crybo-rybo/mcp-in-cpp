@@ -20,7 +20,8 @@ struct Alert {
   [[= mcp::description{"Hours from now"}]] std::int32_t in_hours{};
 };
 
-[[= mcp::tool{"Get the forecast for a city"}]]
+[[= mcp::tool{"Get the forecast for a city"},
+  = mcp::tool_info{.title = "Forecast", .read_only = true}]]
 Forecast forecast([[= mcp::description{"City name"}]] std::string city,
                   [[= mcp::range{.min = 1, .max = 7}]] std::int32_t days = 1);
 
@@ -154,8 +155,11 @@ auto client = mcp::connect("http://127.0.0.1:8000/mcp", http,
   stateful toolboxes (`std::shared_ptr<T>`) whose member tools, resources, and
   prompts share one object. Tools return typed values (text +
   structured content) or raw `mcp::Content` blocks; refuse calls with
-  `mcp::fail("...")`. Resources support fixed URIs, `{var}` / `{+path}` URI
-  templates, and handshake subscriptions (`Server::resource_updated`).
+  `mcp::fail("...")`. `mcp::tool_info` gives a tool a display title and the
+  hints (read-only, destructive, idempotent, open-world) a host reads to decide
+  whether to ask before a call; `Server::annotate` does the same at run time.
+  Resources support fixed URIs, `{var}` / `{+path}` URI templates, and
+  handshake subscriptions (`Server::resource_updated`).
 - **Context & client interaction** — Take `mcp::Progress`, `mcp::Logger`,
   `std::stop_token`, `mcp::Elicitation` (typed forms or raw JSON Schema),
   `mcp::Sampling`, or `mcp::Roots` in any parameter position. They are injected

@@ -48,11 +48,22 @@ enum class CacheScope : std::uint8_t {
   private_[[= name{"private"}]],
 };
 
+// The hints of a tool; one not given is left out, and a client assumes the
+// protocol's default.
+struct[[ = rename_all{camel_case}, = skip_null ]] ToolAnnotations {
+  std::optional<bool> read_only_hint;
+  std::optional<bool> destructive_hint;
+  std::optional<bool> idempotent_hint;
+  std::optional<bool> open_world_hint;
+};
+
 struct[[ = rename_all{camel_case}, = skip_null ]] Tool {
   std::string name;
+  std::optional<std::string> title;
   std::string description;
   Json input_schema;
   std::optional<Json> output_schema;
+  std::optional<ToolAnnotations> annotations;
 };
 
 struct ToolsCapability {};

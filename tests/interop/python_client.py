@@ -82,6 +82,33 @@ async def exercise(
             "Get the forecast for a city",
         )
         check(
+            f"{tag} tool titles",
+            [tool.title for tool in tools.values()],
+            ["Forecast", "Cities", "Download archive", "Watch for storms", "Set home city"],
+        )
+        # The hints a tool gives, in the order read-only, destructive,
+        # idempotent, open world; one it does not give is None.
+        check(
+            f"{tag} tool hints",
+            {
+                name: tool.annotations
+                and (
+                    tool.annotations.read_only_hint,
+                    tool.annotations.destructive_hint,
+                    tool.annotations.idempotent_hint,
+                    tool.annotations.open_world_hint,
+                )
+                for name, tool in tools.items()
+            },
+            {
+                "forecast": (True, None, None, True),
+                "cities": (True, None, None, False),
+                "download_archive": (None, None, True, None),
+                "watch": (True, None, None, None),
+                "set_home": (None, None, True, False),
+            },
+        )
+        check(
             f"{tag} forecast input schema",
             tools["forecast"].input_schema,
             {
