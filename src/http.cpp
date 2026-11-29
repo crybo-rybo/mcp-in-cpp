@@ -1,4 +1,5 @@
 #include "jsonrpc.hpp"
+#include "text.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,6 +31,9 @@ using jsonrpc::error_message;
 using jsonrpc::join;
 using scrydantic::JsonKind;
 using scrydantic::JsonView;
+using text::iequals;
+using text::istarts_with;
+using text::trim;
 using Clock = std::chrono::steady_clock;
 
 constexpr std::string_view protocol_version_key =
@@ -46,31 +50,6 @@ constexpr int header_mismatch = -32020;
 constexpr int missing_capability = -32021;
 constexpr int unsupported_protocol_version = -32022;
 constexpr int request_cancelled = -32800;
-
-[[nodiscard]] char lower(const char c) noexcept {
-  return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-}
-
-[[nodiscard]] bool iequals(const std::string_view a,
-                           const std::string_view b) noexcept {
-  return std::ranges::equal(
-      a, b, [](const char x, const char y) { return lower(x) == lower(y); });
-}
-
-[[nodiscard]] bool istarts_with(const std::string_view text,
-                                const std::string_view prefix) noexcept {
-  return text.size() >= prefix.size() && iequals(text.substr(0, prefix.size()), prefix);
-}
-
-[[nodiscard]] std::string_view trim(std::string_view text) noexcept {
-  while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
-    text.remove_prefix(1);
-  }
-  while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
-    text.remove_suffix(1);
-  }
-  return text;
-}
 
 // Whether an Accept header takes a media type, itself or through a wildcard.
 // A request without one takes anything, as HTTP has it.
@@ -121,37 +100,6 @@ constexpr int request_cancelled = -32800;
       list, [value](const std::string& item) { return iequals(item, value); });
 }
 
-[[nodiscard]] std::optional<std::string> base64_decode(const std::string_view text) {
-  std::string bytes;
-  std::uint32_t buffer = 0;
-  int bits = 0;
-  for (const char c : text) {
-    std::uint32_t value = 0;
-    if (c >= 'A' && c <= 'Z') {
-      value = static_cast<std::uint32_t>(c - 'A');
-    } else if (c >= 'a' && c <= 'z') {
-      value = static_cast<std::uint32_t>(c - 'a' + 26);
-    } else if (c >= '0' && c <= '9') {
-      value = static_cast<std::uint32_t>(c - '0' + 52);
-    } else if (c == '+') {
-      value = 62;
-    } else if (c == '/') {
-      value = 63;
-    } else if (c == '=') {
-      break;
-    } else {
-      return std::nullopt;
-    }
-    buffer = (buffer << 6U) | value;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes += static_cast<char>((buffer >> static_cast<unsigned>(bits)) & 0xFFU);
-    }
-  }
-  return bytes;
-}
-
 // The value a routing header carries: itself, or the UTF-8 text that a
 // `=?base64?...?=` value encodes, for text a header cannot hold.
 [[nodiscard]] std::optional<std::string> header_text(const std::string_view value) {
@@ -159,7 +107,7 @@ constexpr int request_cancelled = -32800;
   constexpr std::string_view close = "?=";
   if (value.size() >= open.size() + close.size() && istarts_with(value, open) &&
       value.ends_with(close)) {
-    return base64_decode(
+    return text::from_base64_until_pad(
         value.substr(open.size(), value.size() - open.size() - close.size()));
   }
   return std::string{value};
@@ -386,7 +334,8 @@ std::size_t HttpRequest::header_count(const std::string_view name) const {
 
 struct HttpEndpoint::State {
   State(const Server& served, HttpOptions chosen)
-      : server{&served}, options{std::move(chosen)}, modern{served} {}
+      : server{&served}, options{std::move(chosen)},
+        modern{served, options.max_listen_streams} {}
 
   const Server* server;
   HttpOptions options;
@@ -478,6 +427,7 @@ struct HttpEndpoint::State {
                     const JsonView& message, const std::string& id,
                     std::string_view method, std::string_view version,
                     std::stop_token stop);
+  void listen(const HttpRequest& request, Reply& reply, std::stop_source& gone);
 };
 
 HttpEndpoint::HttpEndpoint(const Server& server, HttpOptions options)
@@ -833,7 +783,45 @@ void HttpEndpoint::State::serve_modern(const HttpRequest& request, HttpResponse&
   std::stop_source gone;
   const std::stop_callback forward{stop, [&gone] { gone.request_stop(); }};
   Reply reply{out, accepts(request.header("Accept"), "text/event-stream"), gone};
+  if (method == "subscriptions/listen") {
+    listen(request, reply, gone);
+    return;
+  }
   const Notify notify = [&reply](const std::string_view text) { reply.event(text); };
+  const std::stop_token cancelled = gone.get_token();
+  const std::optional<std::string> response =
+      modern.handle(request.body, notify, cancelled);
+  if (response.has_value() && !cancelled.stop_requested()) {
+    reply.finish(status_of(*response, true), *response);
+  }
+}
+
+// A subscription's stream. Its messages are queued by whichever thread sends
+// them, and written by this one, which the host's response belongs to. It lasts
+// until the client goes. A client so far behind that its queue fills cannot
+// tell what it missed, so its stream ends there, and it listens again.
+void HttpEndpoint::State::listen(const HttpRequest& request, Reply& reply,
+                                 std::stop_source& gone) {
+  struct Queue {
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::deque<std::string> messages;
+    bool full{};
+  };
+  constexpr std::size_t most_queued = 1024;
+  // Shared with the sink, which the connection holds until the stream ends.
+  const auto queue = std::make_shared<Queue>();
+  const Notify notify = [queue](const std::string_view message) {
+    {
+      const std::scoped_lock lock{queue->mutex};
+      if (queue->messages.size() < most_queued) {
+        queue->messages.emplace_back(message);
+      } else {
+        queue->full = true;
+      }
+    }
+    queue->wake.notify_all();
+  };
   const std::stop_token cancelled = gone.get_token();
   const std::optional<std::string> response =
       modern.handle(request.body, notify, cancelled);
@@ -844,16 +832,29 @@ void HttpEndpoint::State::serve_modern(const HttpRequest& request, HttpResponse&
     return;
   }
 
-  // A subscription, which stays open until the client closes it.
-  std::mutex quiet;
-  std::condition_variable_any idle;
-  std::unique_lock lock{quiet};
-  while (!cancelled.stop_requested()) {
-    idle.wait_for(lock, cancelled, options.keepalive, [] { return false; });
-    if (cancelled.stop_requested() || !reply.comment()) {
-      break;
+  bool open = true;
+  while (open) {
+    std::deque<std::string> batch;
+    {
+      std::unique_lock lock{queue->mutex};
+      queue->wake.wait_for(lock, cancelled, options.keepalive, [&queue] {
+        return queue->full || !queue->messages.empty();
+      });
+      if (queue->full || cancelled.stop_requested()) {
+        break;
+      }
+      batch.swap(queue->messages);
     }
+    if (batch.empty()) {
+      open = reply.comment();
+    }
+    for (const std::string& message : batch) {
+      reply.event(message);
+    }
+    open = open && !cancelled.stop_requested();
   }
+  // The subscription ends with the stream, if the client has not ended it.
+  gone.request_stop();
 }
 
 } // namespace mcp

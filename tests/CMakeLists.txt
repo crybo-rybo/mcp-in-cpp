@@ -19,12 +19,15 @@ add_executable(
   client_ask_tests.cpp
   client_feature_tests.cpp
   client_stdio_tests.cpp
+  client_subscription_tests.cpp
   client_tests.cpp
+  completion_tests.cpp
   crypto_tests.cpp
   envelope_tests.cpp
   feature_tests.cpp
   http_client_tests.cpp
   http_socket_tests.cpp
+  http_stream_tests.cpp
   http_tests.cpp
   legacy_tests.cpp
   logging_tests.cpp
@@ -34,7 +37,11 @@ add_executable(
   modern_tests.cpp
   routing_tests.cpp
   stdio_tests.cpp
+  subscription_tests.cpp
+  text_tests.cpp
   tool_call_tests.cpp
+  tool_info_tests.cpp
+  toolbox_tests.cpp
   verbatim_tests.cpp
 )
 target_link_libraries(

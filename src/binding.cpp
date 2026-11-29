@@ -1,9 +1,13 @@
+#include "text.hpp"
+
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <mcp/binding.hpp>
 #include <mcp/content.hpp>
 #include <optional>
 #include <scrydantic/scrydantic.hpp>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -162,6 +166,20 @@ std::optional<std::string> match_uri_template(const std::string_view uri_templat
 }
 
 namespace detail {
+
+Completion enumerators_from(const std::span<const std::string_view> names,
+                            const std::string_view typed) {
+  Completion completion;
+  for (const std::string_view name : names) {
+    if (name.size() >= typed.size() &&
+        std::ranges::equal(name.substr(0, typed.size()), typed, {}, text::lower,
+                           text::lower)) {
+      completion.values.emplace_back(name);
+    }
+  }
+  completion.total = static_cast<std::int64_t>(completion.values.size());
+  return completion;
+}
 
 std::vector<ResourceContents> contents_from(const std::string_view uri,
                                             const std::string_view mime_type,

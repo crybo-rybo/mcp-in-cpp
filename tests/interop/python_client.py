@@ -6,9 +6,11 @@ It connects three times over stdio, and the same three times over Streamable
 HTTP, with the server started as `--http PORT`: as the client connects by
 default (a `server/discover` probe, then the 2026-07-28 revision), with the
 `initialize` handshake of the earlier revisions, and pinned to 2026-07-28
-without a probe. Each time it lists the tools and calls them, and checks what
-the client made of every answer. It needs `pip install mcp` (2.3 or newer), and
-exits non-zero on the first difference.
+without a probe. Each time it lists the tools and calls them, completes the
+arguments of a prompt and a template, and checks what the client made of every
+answer, and under 2026-07-28 it subscribes to a resource and waits for its
+update. It needs `pip install mcp` (2.3 or newer), and exits non-zero on the
+first difference.
 """
 
 import asyncio
@@ -20,6 +22,7 @@ import time
 import anyio
 
 from mcp import Client, StdioServerParameters, types
+from mcp.client.subscriptions import ResourceUpdated
 from mcp.shared.exceptions import MCPError
 
 
@@ -69,17 +72,57 @@ async def exercise(
                 client.server_capabilities.tools is not None,
                 True,
             )
+            check(
+                f"{tag} completions capability",
+                client.server_capabilities.completions is not None,
+                True,
+            )
 
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
         check(
             f"{tag} tool names",
             list(tools),
-            ["forecast", "cities", "download_archive", "set_home", "watch"],
+            ["forecast", "cities", "download_archive", "watch", "set_home", "refresh_alerts"],
         )
         check(
             f"{tag} forecast description",
             tools["forecast"].description,
             "Get the forecast for a city",
+        )
+        check(
+            f"{tag} tool titles",
+            [tool.title for tool in tools.values()],
+            [
+                "Forecast",
+                "Cities",
+                "Download archive",
+                "Watch for storms",
+                "Set home city",
+                "Refresh alerts",
+            ],
+        )
+        # The hints a tool gives, in the order read-only, destructive,
+        # idempotent, open world; one it does not give is None.
+        check(
+            f"{tag} tool hints",
+            {
+                name: tool.annotations
+                and (
+                    tool.annotations.read_only_hint,
+                    tool.annotations.destructive_hint,
+                    tool.annotations.idempotent_hint,
+                    tool.annotations.open_world_hint,
+                )
+                for name, tool in tools.items()
+            },
+            {
+                "forecast": (True, None, None, True),
+                "cities": (True, None, None, False),
+                "download_archive": (None, None, True, None),
+                "watch": (True, None, None, None),
+                "set_home": (None, None, True, False),
+                "refresh_alerts": (None, None, True, None),
+            },
         )
         check(
             f"{tag} forecast input schema",
@@ -156,6 +199,8 @@ async def exercise(
         result = await client.call_tool("set_home", {"city": "Oslo"})
         check(f"{tag} an elicited answer is used", result.content[0].text, "the home city is now Oslo")
         check(f"{tag} the person was asked", asked, ["Make Oslo the home city?"])
+        read = await client.read_resource("weather://home")
+        check(f"{tag} a toolbox's resource reads what its tool set", read.contents[0].text, "Oslo")
 
         # Two calls of a second each run side by side.
         started = time.monotonic()
@@ -172,7 +217,11 @@ async def exercise(
         check(f"{tag} served after a cancellation", result.content[0].text, "no storm warnings for Oslo")
 
         resources = (await client.list_resources()).resources
-        check(f"{tag} resources", [str(r.uri) for r in resources], ["weather://about"])
+        check(
+            f"{tag} resources",
+            [str(r.uri) for r in resources],
+            ["weather://about", "weather://home"],
+        )
         templates = (await client.list_resource_templates()).resource_templates
         check(
             f"{tag} resource templates",
@@ -194,6 +243,36 @@ async def exercise(
         else:
             raise SystemExit(f"FAIL {tag} a refused resource did not raise")
 
+        if not pinned:
+            resources_capability = client.server_capabilities.resources
+            check(
+                f"{tag} the server takes resource subscriptions",
+                resources_capability and resources_capability.subscribe,
+                True,
+            )
+        if modern:
+            # A subscription watches the resources the server has, and is told
+            # when one of them changes, and of no other.
+            async with client.listen(
+                resource_subscriptions=["weather://Oslo/alerts", "weather://nowhere"]
+            ) as subscription:
+                check(
+                    f"{tag} a subscription's resources",
+                    subscription.honored.resource_subscriptions,
+                    ["weather://Oslo/alerts"],
+                )
+                await client.call_tool("refresh_alerts", {"city": "Lima"})
+                await client.call_tool("refresh_alerts", {"city": "Oslo"})
+                with anyio.fail_after(10):
+                    event = await anext(subscription)
+                check(f"{tag} a subscription's update", event, ResourceUpdated(uri="weather://Oslo/alerts"))
+            result = await client.call_tool("refresh_alerts", {"city": "Oslo"})
+            check(
+                f"{tag} served after a subscription ends",
+                result.content[0].text,
+                "the alerts for Oslo are up to date",
+            )
+
         prompts = (await client.list_prompts()).prompts
         check(
             f"{tag} prompt arguments",
@@ -206,6 +285,27 @@ async def exercise(
             prompt.messages[0].content.text,
             "Plan 2 days in Lima. Read the forecast first, and its alerts.",
         )
+
+        # The city of the prompt and of the template is completed by the
+        # function that the parameter names.
+        completed = await client.complete(
+            types.PromptReference(name="plan_trip"), {"name": "city", "value": "L"}
+        )
+        check(
+            f"{tag} a prompt's argument is completed",
+            (completed.completion.values, completed.completion.total, completed.completion.has_more),
+            (["Lima"], 1, False),
+        )
+        completed = await client.complete(
+            types.ResourceTemplateReference(uri="weather://{city}/alerts"),
+            {"name": "city", "value": "O"},
+            context_arguments={},
+        )
+        check(f"{tag} a template's variable is completed", completed.completion.values, ["Oslo"])
+        completed = await client.complete(
+            types.PromptReference(name="plan_trip"), {"name": "days", "value": "1"}
+        )
+        check(f"{tag} an argument without a provider", completed.completion.values, [])
 
         try:
             await client.call_tool("fly", {})

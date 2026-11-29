@@ -149,7 +149,7 @@ TEST_CASE("a handshake client keeps its session and ends it when it closes") {
     REQUIRE(client->list_tools().has_value());
   }
   const std::vector<Request> sent = http.requests();
-  REQUIRE(sent.size() == 4);
+  REQUIRE(sent.size() == 5);
   const std::vector<std::string> base{"Content-Type: application/json",
                                       "Accept: application/json, text/event-stream"};
   // initialize names no revision and no session.
@@ -163,14 +163,21 @@ TEST_CASE("a handshake client keeps its session and ends it when it closes") {
       with(base, {"MCP-Protocol-Version: 2025-11-25", "Mcp-Session-Id: s1"});
   CHECK(sent[1].lines() == session);
   CHECK(sent[1].body == R"({"jsonrpc":"2.0","method":"notifications/initialized"})");
-  CHECK(sent[2].lines() == session);
-  CHECK(sent[2].body == fake::request("2", "tools/list", "{}"));
-  CHECK(sent[3].method == "DELETE");
-  CHECK(sent[3].url == fake::url);
-  CHECK(sent[3].lines() ==
+  // Then the GET of the session's own stream, which this server does not offer.
+  CHECK(sent[2].method == "GET");
+  CHECK(sent[2].url == fake::url);
+  CHECK(sent[2].lines() == std::vector<std::string>{"Accept: text/event-stream",
+                                                    "MCP-Protocol-Version: 2025-11-25",
+                                                    "Mcp-Session-Id: s1"});
+  CHECK(sent[2].body.empty());
+  CHECK(sent[3].lines() == session);
+  CHECK(sent[3].body == fake::request("2", "tools/list", "{}"));
+  CHECK(sent[4].method == "DELETE");
+  CHECK(sent[4].url == fake::url);
+  CHECK(sent[4].lines() ==
         std::vector<std::string>{"Mcp-Session-Id: s1",
                                  "MCP-Protocol-Version: 2025-11-25"});
-  CHECK(sent[3].body.empty());
+  CHECK(sent[4].body.empty());
 }
 
 TEST_CASE("a server that does not end sessions does not hold up closing") {
@@ -188,7 +195,10 @@ TEST_CASE("a server that does not end sessions does not hold up closing") {
         mcp::connect(fake::url, http, fake::options(mcp::Era::legacy));
     REQUIRE(client.has_value());
   }
-  CHECK(http.methods() ==
+  // The GET of the session's stream may not have gone before the client closed.
+  std::vector<std::string> methods = http.methods();
+  std::erase(methods, "GET");
+  CHECK(methods ==
         std::vector<std::string>{"initialize", "notifications/initialized", "DELETE"});
 }
 
@@ -493,8 +503,10 @@ TEST_CASE("a session the server no longer knows ends the client") {
   mcp::Reply<mcp::Client> client =
       mcp::connect(fake::url, http, fake::options(mcp::Era::legacy));
   REQUIRE(client.has_value());
-  // The handshake is over once the server has its notification.
-  REQUIRE(http.await_rpc("notifications/initialized").has_value());
+  // The handshake is over once the server has its notification, and the GET
+  // of the session's stream.
+  REQUIRE(http.await([](const Request& request) { return request.method == "GET"; })
+              .has_value());
   http.answer([](const Request& request, Exchange& exchange) {
     exchange.json(support::error(request.id(), -32600, "Session not found"), 404);
     return mcp::Reply<void>{};
@@ -509,8 +521,9 @@ TEST_CASE("a session the server no longer knows ends the client") {
   CHECK(http.requests().size() == before);
   // Nor is there a session to DELETE.
   client = std::unexpected(mcp::ClientError{});
-  CHECK(http.methods() == std::vector<std::string>{
-                              "initialize", "notifications/initialized", "tools/list"});
+  CHECK(http.methods() == std::vector<std::string>{"initialize",
+                                                   "notifications/initialized", "GET",
+                                                   "tools/list"});
 }
 
 TEST_CASE("cancelling a modern call closes its stream and posts nothing") {

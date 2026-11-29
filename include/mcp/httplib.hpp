@@ -90,11 +90,20 @@ public:
     return body;
   }
 
-  // Sends what has been written since the last call to `sink`, waiting for
-  // more first. Returns false once the stream has ended or the client has gone.
+  // Sends what has been written since the last call to `sink`, waiting a
+  // little for more first. Returns false once the stream has ended or the
+  // client has gone. A quiet stream returns true without sending, so that
+  // cpp-httplib, which looks before each call, notices a server that stops.
   bool pump(httplib::DataSink& sink, const std::function<bool()>& closed) {
     std::unique_lock lock{mutex_};
-    wait(lock, closed, [this] { return done_ || !chunks_.empty(); });
+    if (!changed_.wait_for(lock, poll, [this] { return done_ || !chunks_.empty(); })) {
+      if (!gone_ && closed && closed()) {
+        gone_ = true;
+        stop_.request_stop();
+        changed_.notify_all();
+      }
+      return true;
+    }
     while (!chunks_.empty()) {
       std::string chunk = std::move(chunks_.front());
       chunks_.pop_front();
@@ -131,13 +140,15 @@ public:
 
 private:
   static constexpr std::size_t most_queued = 256;
+  // How often a wait looks for a client that has gone, or a server that stops.
+  static constexpr std::chrono::milliseconds poll{100};
 
   // Waits for `ready`, and meanwhile looks every so often for a client that
   // has closed the connection, which stops the endpoint's work.
   template <typename Ready>
   void wait(std::unique_lock<std::mutex>& lock, const std::function<bool()>& closed,
             Ready ready) {
-    while (!changed_.wait_for(lock, std::chrono::milliseconds{100}, ready)) {
+    while (!changed_.wait_for(lock, poll, ready)) {
       if (!gone_ && closed && closed()) {
         gone_ = true;
         stop_.request_stop();
@@ -202,7 +213,8 @@ inline void serve_with_httplib(HttpEndpoint& endpoint, const httplib::Request& r
 ///
 /// Each request's endpoint work runs on a thread of its own, so a stream can be
 /// sent while it is written. A client that closes its connection, which under
-/// 2026-07-28 cancels the call, is noticed within a tenth of a second.
+/// 2026-07-28 cancels the call, is noticed within a tenth of a second, and so
+/// is the server's stop(), which ends the streams that are open.
 inline void mount(httplib::Server& server, const std::string& path,
                   HttpEndpoint& endpoint) {
   const auto handler = [&endpoint](const httplib::Request& request,

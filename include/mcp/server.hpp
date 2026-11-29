@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstddef>
 #include <expected>
+#include <initializer_list>
 #include <mcp/ask.hpp>
 #include <mcp/binding.hpp>
 #include <mcp/content.hpp>
@@ -26,6 +27,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -62,33 +64,57 @@ consteval bool returns_content(const std::meta::info function) {
   return false;
 }
 
-// Whether add<Entity>() has tools to bind: a namespace that declares any, or a
-// tool function.
-consteval bool has_tools(const std::meta::info entity) {
-  if (std::meta::is_namespace(entity)) {
-    return !scrydantic::annotated_functions_of(entity, ^^scrydantic::tool).empty();
-  }
+// Whether a function carries mcp::tool, by its annotations alone.
+consteval bool is_tool(const std::meta::info function) {
   return std::ranges::any_of(
-      std::meta::annotations_of(entity), [](const std::meta::info note) {
+      std::meta::annotations_of(function), [](const std::meta::info note) {
         const std::meta::info type = std::meta::type_of(note);
         return std::meta::has_template_arguments(type) &&
                std::meta::template_of(type) == ^^scrydantic::tool;
       });
 }
 
+// The functions of `entity` that carry `annotation`: those of a namespace or a
+// toolbox class, in declaration order, or the one function, if it carries it.
+// `annotation` may be the mcp::tool template.
+consteval std::vector<std::meta::info> carrying(const std::meta::info entity,
+                                                const std::meta::info annotation) {
+  const std::meta::info scope =
+      std::meta::is_namespace(entity) ? entity : toolbox_class(entity);
+  if (scope != std::meta::info{}) {
+    return scrydantic::annotated_functions_of(scope, annotation);
+  }
+  if (!std::meta::is_function(entity)) {
+    return {};
+  }
+  const bool carries =
+      annotation == ^^scrydantic::tool
+          ? is_tool(entity)
+          : !std::meta::annotations_of_with_type(entity, annotation).empty();
+  return carries ? std::vector<std::meta::info>{entity}
+                 : std::vector<std::meta::info>{};
+}
+
+// Whether binding `entity` has tools to bind: a namespace or a toolbox class
+// that declares any, or a tool function.
+consteval bool has_tools(const std::meta::info entity) {
+  return !carrying(entity, ^^scrydantic::tool).empty();
+}
+
 // Whether any function that add<Entity>() binds takes an mcp::Logger.
 consteval bool takes_logger(const std::meta::info entity) {
   std::vector<std::meta::info> functions;
-  if (std::meta::is_namespace(entity) ||
-      (std::meta::is_type(entity) && std::meta::is_class_type(entity))) {
+  const std::meta::info scope =
+      std::meta::is_namespace(entity) ? entity : toolbox_class(entity);
+  if (scope != std::meta::info{}) {
     for (const std::meta::info annotation :
          {^^scrydantic::tool, ^^resource, ^^prompt}) {
       for (const std::meta::info function :
-           scrydantic::annotated_functions_of(entity, annotation)) {
+           scrydantic::annotated_functions_of(scope, annotation)) {
         functions.push_back(function);
       }
     }
-  } else {
+  } else if (std::meta::is_function(entity)) {
     functions.push_back(entity);
   }
   return std::ranges::any_of(functions, [](const std::meta::info function) {
@@ -100,20 +126,94 @@ consteval bool takes_logger(const std::meta::info entity) {
   });
 }
 
-// For each tool that binding `entity` binds, in order: whether it returns
-// mcp::Content. `entity` is a namespace, a toolbox class, or one function.
-consteval std::vector<bool> content_results(const std::meta::info entity) {
-  std::vector<bool> marks;
-  if (std::meta::is_namespace(entity) ||
-      (std::meta::is_type(entity) && std::meta::is_class_type(entity))) {
-    for (const std::meta::info function :
-         scrydantic::annotated_functions_of(entity, ^^scrydantic::tool)) {
-      marks.push_back(returns_content(function));
-    }
-  } else {
-    marks.push_back(returns_content(entity));
+// What the server needs to know of one tool beyond its binding, which travels
+// by the tool's position from where it is bound into Server::add_bound().
+struct tool_facts {
+  // Whether it returns mcp::Content.
+  bool content{};
+  // Its mcp::tool_info, or one with nothing given.
+  tool_info info{};
+};
+
+// The facts of each tool that binding `entity` binds, in order. `entity` is a
+// namespace, a toolbox class, or one function.
+consteval std::vector<tool_facts> facts_of(const std::meta::info entity) {
+  std::vector<tool_facts> facts;
+  for (const std::meta::info function : carrying(entity, ^^scrydantic::tool)) {
+    const std::vector<std::meta::info> infos =
+        std::meta::annotations_of_with_type(function, ^^tool_info);
+    facts.push_back({.content = returns_content(function),
+                     .info = infos.empty() ? tool_info{}
+                                           : std::meta::extract<tool_info>(infos[0])});
   }
-  return marks;
+  return facts;
+}
+
+// Why the mcp::tool_info that binding `entity` finds cannot be used, as a
+// message that names the function, or empty when it can.
+consteval std::string_view tool_info_diagnostic(const std::meta::info entity) {
+  for (const std::meta::info function : carrying(entity, ^^tool_info)) {
+    std::string reason;
+    if (!is_tool(function)) {
+      reason = "carries mcp::tool_info but not mcp::tool";
+    } else if (std::meta::annotations_of_with_type(function, ^^tool_info).size() > 1) {
+      reason = "carries mcp::tool_info more than once";
+    }
+    if (!reason.empty()) {
+      const std::string text =
+          "mcp::Server::add(): " + std::string{std::meta::display_string_of(function)} +
+          " " + reason;
+      return {std::define_static_string(text), text.size()};
+    }
+  }
+  return {};
+}
+
+// Why binding `entity` finds mcp::completes where it does nothing, on a
+// parameter of a tool, as a message that names the tool; empty when it does
+// not.
+consteval std::string_view tool_completes_diagnostic(const std::meta::info entity) {
+  for (const std::meta::info function : carrying(entity, ^^scrydantic::tool)) {
+    const bool completes = std::ranges::any_of(
+        std::meta::parameters_of(function), [](const std::meta::info parameter) {
+          return !completes_of(parameter).empty();
+        });
+    if (completes &&
+        std::meta::annotations_of_with_type(function, ^^resource).empty() &&
+        std::meta::annotations_of_with_type(function, ^^prompt).empty()) {
+      return static_text_of(
+          "mcp::Server::add(): " + std::string{std::meta::display_string_of(function)} +
+          " is a tool, and mcp::completes completes only the parameters of a "
+          "prompt or a resource template");
+    }
+  }
+  return {};
+}
+
+// Why a toolbox of type `Toolbox` cannot be added, or empty when it can. What
+// each member needs is checked where it is bound.
+template <typename Toolbox> consteval std::string_view toolbox_diagnostic() {
+  const std::meta::info toolbox = toolbox_class(^^Toolbox);
+  std::string reason;
+  if (toolbox == std::meta::info{}) {
+    reason = "is not a complete class";
+  } else if (std::ranges::all_of(
+                 std::initializer_list<std::meta::info>{^^scrydantic::tool, ^^resource,
+                                                        ^^prompt},
+                 [toolbox](const std::meta::info annotation) {
+                   return scrydantic::annotated_functions_of(toolbox, annotation)
+                       .empty();
+                 })) {
+    reason = "declares no member function that carries mcp::tool, mcp::resource or "
+             "mcp::prompt";
+  }
+  if (reason.empty()) {
+    return {};
+  }
+  const std::string text = "mcp::Server::add(): toolbox " +
+                           std::string{std::meta::display_string_of(^^Toolbox)} + " " +
+                           reason;
+  return {std::define_static_string(text), text.size()};
 }
 
 } // namespace detail
@@ -152,8 +252,10 @@ public:
   /// order, or one function that is any of them.
   ///
   /// A tool carries mcp::tool and follows the rules of scrydantic::bind(), with
-  /// mcp::Context as the call context. A resource carries mcp::resource and a
-  /// prompt mcp::prompt; their parameters follow the same rules.
+  /// mcp::Context as the call context; mcp::tool_info beside it gives it a
+  /// title and hints. A resource carries mcp::resource and a
+  /// prompt mcp::prompt; their parameters follow the same rules, and
+  /// mcp::completes on one names what suggests its values.
   /// @tparam Entity Reflection of a namespace or of a function.
   /// @tparam Tools, Resources, Prompts Leave defaulted: the functions as the
   /// calling translation unit sees them.
@@ -164,38 +266,122 @@ public:
             [:detail::entries_of(Entity, ^^resource):], typename Prompts = typename
             [:detail::entries_of(Entity, ^^prompt):]>
   Server& add(const DecodeOptions& options = {}) {
-    logs_ = logs_ || detail::takes_logger(Entity);
-    if constexpr (detail::has_tools(Entity)) {
-      static constexpr std::span<const bool> content =
-          std::define_static_array(detail::content_results(Entity));
-      add_bound(scrydantic::bind<Entity, Context, Tools>(options), content);
+    static_assert(!std::meta::is_type(Entity),
+                  "mcp::Server::add<^^T>() takes a namespace or a function; add a "
+                  "std::shared_ptr of a class to bind its members as a toolbox");
+    if constexpr (!std::meta::is_type(Entity)) {
+      constexpr std::string_view problem = detail::tool_info_diagnostic(Entity);
+      static_assert(problem.empty(), problem);
+      constexpr std::string_view completes = detail::tool_completes_diagnostic(Entity);
+      static_assert(completes.empty(), completes);
+      if constexpr (problem.empty() && completes.empty()) {
+        logs_ = logs_ || detail::takes_logger(Entity);
+        if constexpr (detail::has_tools(Entity)) {
+          static constexpr std::span<const detail::tool_facts> facts =
+              std::define_static_array(detail::facts_of(Entity));
+          add_bound(scrydantic::bind<Entity, Context, Tools>(options), facts);
+        }
+        add(detail::bind_resources(Resources{}));
+        add(detail::bind_prompts(Prompts{}));
+      }
     }
-    add(detail::bind_resources(Resources{}));
-    add(detail::bind_prompts(Prompts{}));
     return *this;
   }
 
-  /// Adds the tool member functions of a shared object, which lives as long as
-  /// the server does.
-  /// @tparam Toolbox Class whose member functions carry the tool annotation.
-  /// @tparam Tools Leave defaulted, as for add<Entity>().
-  /// @param toolbox Toolbox to share.
+  /// Adds the tools, resources and prompts that are member functions of a
+  /// shared object, each in declaration order. The object lives as long as the
+  /// server does, and every call reaches it, so its members share its state.
+  ///
+  /// The members follow the rules of add<Entity>(), and the rules Scrydantic's
+  /// bind() has for a toolbox: each is public and not `&&`-qualified, a member
+  /// with an explicit object parameter is called on the object, a static one
+  /// without it, and a `const` toolbox admits only const members. A class may
+  /// have any of the three, but must have one.
+  /// @tparam Toolbox Class, `const` for a const toolbox.
+  /// @tparam Tools, Resources, Prompts Leave defaulted, as for add<Entity>().
+  /// @param toolbox Toolbox to share. A null pointer adds nothing and makes
+  /// the server's status() fail.
   /// @param options What tool argument decoding accepts beyond strict rules;
   /// strict by default.
-  template <typename Toolbox, typename Tools = typename[:scrydantic::toolbox_tools_of(
-                                                             ^^Toolbox, ^^Context):]>
+  template <typename Toolbox, typename Tools = typename
+            [:scrydantic::toolbox_tools_of(^^Toolbox, ^^Context):], typename Resources =
+                                                                        typename
+            [:detail::entries_of(^^Toolbox, ^^resource):], typename Prompts = typename
+            [:detail::entries_of(^^Toolbox, ^^prompt):]>
   Server& add(std::shared_ptr<Toolbox> toolbox, const DecodeOptions& options = {}) {
-    logs_ = logs_ || detail::takes_logger(^^Toolbox);
-    static constexpr std::span<const bool> content =
-        std::define_static_array(detail::content_results(^^Toolbox));
-    return add_bound(
-        scrydantic::bind<Context, Toolbox, Tools>(std::move(toolbox), options),
-        content);
+    constexpr std::string_view problem = detail::toolbox_diagnostic<Toolbox>();
+    static_assert(problem.empty(), problem);
+    constexpr std::string_view info_problem = detail::tool_info_diagnostic(^^Toolbox);
+    static_assert(info_problem.empty(), info_problem);
+    constexpr std::string_view completes = detail::tool_completes_diagnostic(^^Toolbox);
+    static_assert(completes.empty(), completes);
+    if constexpr (problem.empty() && info_problem.empty() && completes.empty()) {
+      if (toolbox == nullptr) {
+        fail("a toolbox is null");
+        return *this;
+      }
+      logs_ = logs_ || detail::takes_logger(^^Toolbox);
+      if constexpr (detail::has_tools(^^Toolbox)) {
+        static constexpr std::span<const detail::tool_facts> facts =
+            std::define_static_array(detail::facts_of(^^Toolbox));
+        add_bound(scrydantic::bind<Context, Toolbox, Tools>(toolbox, options), facts);
+      }
+      add(detail::bind_resources<Toolbox>(Resources{}, toolbox));
+      add(detail::bind_prompts<Toolbox>(Prompts{}, toolbox));
+    }
+    return *this;
   }
 
   /// Adds tools that are already bound, such as one built by hand around
-  /// scrydantic::bind_handler(). Their results are values, never mcp::Content.
+  /// scrydantic::bind_handler(). Their results are values, never mcp::Content,
+  /// and annotate() gives them a title and hints.
   Server& add(std::vector<scrydantic::BoundTool<Context>> tools);
+
+  /// Sets the title and hints of a tool added already, in place of what it had,
+  /// whether from mcp::tool_info or an earlier call. A name that is no tool's
+  /// makes status() fail.
+  ///
+  ///     server.annotate("lookup", {.title = "Look up", .read_only = true});
+  /// @param tool The tool's name.
+  /// @param info Its title and hints; what is empty or not given is not sent.
+  Server& annotate(std::string_view tool, ToolInfo info);
+
+  /// Sets what suggests values for an argument of a prompt added already, in
+  /// place of what it had, from mcp::completes or an enum. A prompt or an
+  /// argument that the server does not have makes status() fail.
+  ///
+  ///     server.completes(mcp::PromptReference{"plan_trip"}, "city",
+  ///                      [atlas](std::string_view typed) {
+  ///                        return atlas->cities_starting(typed);
+  ///                      });
+  ///
+  /// An empty mcp::CompletionProvider, or a null function pointer, suggests
+  /// nothing, which turns off the enumerators of a scoped enum. A generic
+  /// lambda, `[](const auto& request) {...}`, is given what has been typed, as
+  /// it can be called with a `std::string_view`; name the type of its
+  /// parameter.
+  /// @param prompt The prompt.
+  /// @param argument The argument's name.
+  /// @param provider A function or a function object that takes and returns
+  /// what a provider of mcp::completes does, or an mcp::CompletionProvider.
+  template <typename Provider>
+  Server& completes(const PromptReference& prompt, const std::string_view argument,
+                    Provider provider) {
+    return complete_with(prompt, argument,
+                         detail::completion_provider(std::move(provider)));
+  }
+
+  /// Sets what suggests values for a variable of a resource template added
+  /// already, as for a prompt's argument.
+  /// @param resource The template, as it was added.
+  /// @param variable The variable's name.
+  /// @param provider As for a prompt's argument.
+  template <typename Provider>
+  Server& completes(const ResourceTemplateReference& resource,
+                    const std::string_view variable, Provider provider) {
+    return complete_with(resource, variable,
+                         detail::completion_provider(std::move(provider)));
+  }
 
   /// Adds resources that are already bound.
   Server& add(std::vector<BoundResource> resources);
@@ -204,9 +390,11 @@ public:
   Server& add(std::vector<BoundPrompt> prompts);
 
   /// Whether the server can be served. It cannot when two of its tools share a
-  /// name or one has no handler, or when two resources share a URI or two
-  /// prompts a name; the error says which. A Connection to such
-  /// a server answers every request with an internal error.
+  /// name or one has no handler, when two resources share a URI or two prompts
+  /// a name, when a completion provider is for an argument that is not there,
+  /// when annotate() named no tool, or when a toolbox added is null; the error
+  /// says which. A Connection to such a server answers every request with an
+  /// internal error.
   [[nodiscard]] Status status() const;
 
   /// Writes one line to the server's log, as the server does for a failure of
@@ -215,10 +403,13 @@ public:
 
   /// Tells the clients that subscribed to a resource that it has changed.
   ///
-  /// A client of a handshake session subscribes with `resources/subscribe`,
-  /// and is sent `notifications/resources/updated` on the stream its transport
-  /// keeps for messages of no request: stdio's output, or the event stream of
-  /// a GET to the HTTP endpoint. It may be called from any thread.
+  /// Each is sent `notifications/resources/updated`. A client of 2026-07-28
+  /// subscribes by naming the URI in `resourceSubscriptions` of a
+  /// `subscriptions/listen` request, and is told on that request's stream. A
+  /// client of a handshake session subscribes with `resources/subscribe`, and
+  /// is told on the stream its transport keeps for messages of no request:
+  /// stdio's output, or the event stream of a GET to the HTTP endpoint. It may
+  /// be called from any thread.
   /// @param uri The resource's URI, as a client reads it.
   void resource_updated(std::string_view uri) const;
 
@@ -240,10 +431,13 @@ public:
 private:
   friend class Connection;
 
-  // Adds bound tools. `content` says for each whether it returns mcp::Content,
-  // or is empty when none does.
+  // Adds bound tools. `facts` holds what reflection found of each, by position,
+  // or is empty for tools bound by hand.
   Server& add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
-                    std::span<const bool> content);
+                    std::span<const detail::tool_facts> facts);
+
+  // Makes status() fail with `message`, unless it fails already.
+  void fail(std::string message);
 
   // Writes the tool lists again after the tools changed.
   void write_tool_lists();
@@ -252,11 +446,17 @@ private:
   void write_resource_lists();
   void write_prompt_list();
 
+  // Sets the provider of an argument of a prompt, or a variable of a template.
+  Server& complete_with(const PromptReference& prompt, std::string_view argument,
+                        CompletionProvider provider);
+  Server& complete_with(const ResourceTemplateReference& resource,
+                        std::string_view variable, CompletionProvider provider);
+
   // Whether the server answers completion/complete: it has a prompt or a
   // resource template.
-  [[nodiscard]] bool completes() const noexcept;
+  [[nodiscard]] bool offers_completion() const noexcept;
   // The capabilities a client is told of in discovery, or in a handshake.
-  [[nodiscard]] wire::ServerCapabilities capabilities(bool handshake) const;
+  [[nodiscard]] wire::ServerCapabilities capabilities() const;
   // The `_meta` of every modern result.
   [[nodiscard]] wire::ResultMeta result_meta() const;
 
@@ -277,6 +477,8 @@ private:
   std::vector<bool> legacy_structured_{};
   // For each tool, by its position: whether it returns mcp::Content.
   std::vector<bool> content_{};
+  // For each tool, by its position: its title and hints.
+  std::vector<ToolInfo> info_{};
   std::vector<BoundResource> resources_{};
   std::vector<BoundPrompt> prompts_{};
   // Whether a function of the server takes an mcp::Logger.
@@ -292,9 +494,10 @@ private:
 /// The protocol, for one client.
 ///
 /// A request that carries its protocol version in `_meta` is served under the
-/// modern revision, and nothing is remembered between two of them. An
-/// `initialize` request starts a legacy session instead, which lasts as long as
-/// the connection object. One connection serves both kinds.
+/// modern revision, and nothing is remembered between two of them but the
+/// `subscriptions/listen` streams that are open. An `initialize` request starts
+/// a legacy session instead, which lasts as long as the connection object. One
+/// connection serves both kinds.
 ///
 /// handle() may be called from several threads at once, so a transport can
 /// serve calls side by side. The server's tools then run side by side too.
@@ -302,24 +505,30 @@ class Connection {
 public:
   /// @param server The server to speak for. It must outlive the connection and
   /// must not change while the connection is in use.
-  explicit Connection(const Server& server);
+  /// @param max_listen_streams How many `subscriptions/listen` streams it keeps
+  /// open at once, over all the clients it serves. One more is refused with an
+  /// error until one ends. Zero counts as one.
+  explicit Connection(const Server& server, std::size_t max_listen_streams = 1024);
   ~Connection();
   Connection(const Connection&) = delete;
   Connection& operator=(const Connection&) = delete;
 
   /// Says that the client can no longer answer: its input ended, or its session
   /// did. A call that waits for the client's answer to a question gives up at
-  /// once, with an error the function returns, and no call asks again.
+  /// once, with an error the function returns, and no call asks again. Every
+  /// `subscriptions/listen` stream ends, and none opens after.
   void client_gone();
 
   /// Sets where the messages that belong to no request go: the updates of the
-  /// resources the client subscribed to. A transport with a stream for them
-  /// sets it, and an empty function clears it; until then they are dropped.
-  /// Once this returns, the sink that it replaced is not called again.
+  /// resources a handshake session subscribed to. A transport with a stream for
+  /// them sets it, and an empty function clears it; until then they are
+  /// dropped. Once this returns, the sink that it replaced is not called again.
   void push_to(Notify sink);
 
-  /// Sends `notifications/resources/updated` for `uri`, if the client of a
-  /// handshake session subscribed to it. Server::resource_updated calls this.
+  /// Sends `notifications/resources/updated` for `uri` to each open
+  /// `subscriptions/listen` stream that watches it, and to the client of a
+  /// handshake session that subscribed to it. Server::resource_updated calls
+  /// this.
   void resource_updated(std::string_view uri) const;
 
   /// Handles one JSON-RPC message.
@@ -329,9 +538,14 @@ public:
   /// @param message The message's text: one JSON value.
   /// @param notify Receives the notifications that belong to this request
   /// while it is handled. An empty function discards them. With several calls
-  /// in flight it is called from several threads.
+  /// in flight it is called from several threads. For `subscriptions/listen`
+  /// it receives the acknowledgment before handle() returns, then the stream's
+  /// updates, from whichever thread announces them, until `stop` stops or the
+  /// client is gone. Once the request_stop() that stops `stop` returns, it is
+  /// not called again.
   /// @param stop Stops when the client cancels this request or goes away. The
-  /// transport owns it, and a tool receives it as Context::stop.
+  /// transport owns it, and a tool receives it as Context::stop. It is what
+  /// ends a subscription.
   /// @return The response to send, or nothing where the protocol sends none: for
   /// a notification, for a response, and for a subscription, which stays open.
   /// A response to a request that was cancelled meanwhile is the transport's
@@ -341,6 +555,7 @@ public:
                                                   std::stop_token stop = {});
 
 private:
+  friend class Server;
   struct Request;
 
   [[nodiscard]] std::optional<std::string> dispatch(Request& request,
@@ -351,8 +566,22 @@ private:
   [[nodiscard]] std::string list_tools(const Request& request) const;
   [[nodiscard]] std::string call_tool(const Request& request,
                                       const Notify& notify) const;
+  // Opens a subscriptions/listen stream.
   [[nodiscard]] std::optional<std::string> listen(const Request& request,
-                                                  const Notify& notify) const;
+                                                  const Notify& notify);
+  // An open subscriptions/listen stream.
+  struct Listener;
+  // Ends a stream, when the stop of its request is requested.
+  void unlisten(Listener& listener) const;
+  // Ends every stream.
+  void end_listeners() const;
+  // Takes the streams that ended out of listeners_, with listen_mutex_ held,
+  // to be destroyed once no lock is held: destroying one waits for a stop that
+  // is ending it on another thread, and runs its sink's destructor.
+  [[nodiscard]] std::vector<std::unique_ptr<Listener>> take_ended() const;
+  // resource_updated(), which hands the streams that ended to `ended`.
+  void resource_updated(std::string_view uri,
+                        std::vector<std::unique_ptr<Listener>>& ended) const;
   // Serves a method of resources, prompts, or completion, or returns nothing
   // for another method.
   [[nodiscard]] std::optional<std::string> serve_feature(const Request& request,
@@ -364,7 +593,8 @@ private:
   [[nodiscard]] std::string list_prompts(const Request& request) const;
   [[nodiscard]] std::string get_prompt(const Request& request,
                                        const Notify& notify) const;
-  [[nodiscard]] std::string complete(const Request& request) const;
+  [[nodiscard]] std::string complete(const Request& request,
+                                     const Notify& notify) const;
   // The context of a call of this request, which reports progress to `notify`.
   // What a call keeps while it runs: the state of its progress and its log.
   struct Call;
@@ -415,6 +645,12 @@ private:
   mutable std::mutex push_mutex_;
   Notify push_;
   std::unordered_set<std::string> subscriptions_;
+  // The open subscriptions/listen streams, and the thread that is sending to
+  // them while it holds the lock.
+  mutable std::mutex listen_mutex_;
+  mutable std::vector<std::unique_ptr<Listener>> listeners_;
+  const std::size_t max_listeners_;
+  mutable std::atomic<std::thread::id> sender_{};
 };
 
 } // namespace mcp

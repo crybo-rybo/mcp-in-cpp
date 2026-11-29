@@ -1,18 +1,23 @@
 #include "inquiry.hpp"
 #include "jsonrpc.hpp"
 #include "sha256.hpp"
+#include "text.hpp"
 #include "wire.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <mcp/ask.hpp>
 #include <mcp/server.hpp>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -20,6 +25,8 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -45,6 +52,39 @@ constexpr std::string_view log_level_key = "io.modelcontextprotocol/logLevel";
 
 // The lifetime of a requestState: how long a client may take to answer.
 constexpr std::chrono::seconds state_lifetime{600};
+
+// The most values one completion sends, as the protocol allows.
+constexpr std::size_t most_completions = 100;
+
+// Whether a prompt has an argument of this name.
+[[nodiscard]] bool has_argument(const BoundPrompt& prompt,
+                                const std::string_view name) {
+  return std::ranges::find(prompt.arguments, name, &PromptArgument::name) !=
+         prompt.arguments.end();
+}
+
+// Whether a resource is a template with a variable of this name.
+[[nodiscard]] bool has_variable(const BoundResource& resource,
+                                const std::string_view name) {
+  const detail::template_variables variables = detail::variables_of(resource.uri);
+  return resource.is_template &&
+         std::ranges::find(variables.names, name) != variables.names.end();
+}
+
+// Why the completion providers of a prompt or a resource name what it does not
+// have, or empty when they do not.
+template <typename Bound, typename Has>
+[[nodiscard]] std::string
+unknown_completion(const Bound& bound, const Has has, const std::string_view kind,
+                   const std::string_view name, const std::string_view part) {
+  for (const auto& [argument, provider] : bound.completions) {
+    if (provider && !has(bound, argument)) {
+      return join(
+          {kind, " \"", name, "\" has no ", part, " \"", argument, "\" to complete"});
+    }
+  }
+  return {};
+}
 
 [[nodiscard]] std::string base64url(const std::string_view bytes) {
   std::string text = base64(bytes);
@@ -197,8 +237,24 @@ abilities_in(const std::optional<JsonView>& capabilities) {
           .roots = capabilities->find("roots").has_value()};
 }
 
-// How many resources one session may subscribe to.
+// How many resources one session, or one subscriptions/listen stream, may
+// subscribe to.
 constexpr std::size_t most_subscriptions = 1024;
+
+// Marks the thread that sends to a connection's listeners while it holds their
+// lock, for as long as it does.
+class Sending {
+public:
+  explicit Sending(std::atomic<std::thread::id>& sender) noexcept : sender_{&sender} {
+    sender_->store(std::this_thread::get_id());
+  }
+  ~Sending() { sender_->store(std::thread::id{}); }
+  Sending(const Sending&) = delete;
+  Sending& operator=(const Sending&) = delete;
+
+private:
+  std::atomic<std::thread::id>* sender_;
+};
 
 // The resource a URI names: one of that URI, or else the first template it
 // matches, whose variables then go to `variables`.
@@ -222,17 +278,6 @@ find_resource(const std::span<const BoundResource> resources,
     }
   }
   return nullptr;
-}
-
-[[nodiscard]] std::optional<LogLevel> log_level_named(const std::string_view name) {
-  constexpr std::string_view names[] = {"debug", "info",     "notice", "warning",
-                                        "error", "critical", "alert",  "emergency"};
-  for (std::size_t level = 0; level < std::size(names); ++level) {
-    if (names[level] == name) {
-      return static_cast<LogLevel>(level);
-    }
-  }
-  return std::nullopt;
 }
 
 // What a client is told when a call fails for a reason it cannot act on. The
@@ -390,6 +435,21 @@ struct Connection::Waiting {
   std::optional<std::string> response;
 };
 
+// An open subscriptions/listen stream.
+struct Connection::Listener {
+  // The id of the request that opened it, as JSON text: the subscription's id.
+  std::string id;
+  // The URIs whose updates it is sent.
+  std::unordered_set<std::string> uris;
+  Notify notify;
+  std::stop_token stop;
+  // Whether it has ended, after which it is sent nothing. It is set with the
+  // connection's listen_mutex_ held.
+  bool ended{};
+  // Ends it when its request stops.
+  std::optional<std::stop_callback<std::function<void()>>> on_stop;
+};
+
 namespace detail {
 
 struct Registry {
@@ -413,43 +473,139 @@ Server::Server(std::string name, std::string version)
 }
 
 void Server::resource_updated(const std::string_view uri) const {
+  // The streams that ended are destroyed once the lock is released. What that
+  // waits for, the end of a stop that ended one, no longer uses its connection,
+  // which may be gone by then.
+  std::vector<std::unique_ptr<Connection::Listener>> ended;
   const std::scoped_lock lock{registry_->mutex};
   for (const Connection* const connection : registry_->connections) {
-    connection->resource_updated(uri);
+    connection->resource_updated(uri, ended);
   }
 }
 
-Connection::Connection(const Server& server) : server_{&server} {
+Connection::Connection(const Server& server, const std::size_t max_listen_streams)
+    : server_{&server}, max_listeners_{std::max<std::size_t>(max_listen_streams, 1)} {
   const std::scoped_lock lock{server.registry_->mutex};
   server.registry_->connections.push_back(this);
 }
 
 Connection::~Connection() {
-  const std::scoped_lock lock{server_->registry_->mutex};
-  std::erase(server_->registry_->connections, this);
+  {
+    const std::scoped_lock lock{server_->registry_->mutex};
+    std::erase(server_->registry_->connections, this);
+  }
+  end_listeners();
 }
 
-void Connection::client_gone() { gone_.request_stop(); }
+void Connection::client_gone() {
+  gone_.request_stop();
+  end_listeners();
+}
+
+void Connection::end_listeners() const {
+  std::vector<std::unique_ptr<Listener>> ended;
+  {
+    const std::scoped_lock lock{listen_mutex_};
+    for (const std::unique_ptr<Listener>& listener : listeners_) {
+      listener->ended = true;
+    }
+    ended.swap(listeners_);
+  }
+  // They are destroyed with the lock released: a stop that is ending one at
+  // this moment needs the lock, and its destruction waits for that stop.
+}
+
+void Connection::unlisten(Listener& listener) const {
+  if (sender_.load() == std::this_thread::get_id()) {
+    // The stream's own sink stopped it while this thread sent to it, with the
+    // lock held. The sink is still running, so it stays until the stream is
+    // dropped.
+    listener.ended = true;
+    return;
+  }
+  Notify sink;
+  {
+    const std::scoped_lock lock{listen_mutex_};
+    listener.ended = true;
+    sink.swap(listener.notify);
+  }
+}
 
 void Connection::push_to(Notify sink) {
   const std::scoped_lock lock{push_mutex_};
   push_ = std::move(sink);
 }
 
+std::vector<std::unique_ptr<Connection::Listener>> Connection::take_ended() const {
+  std::vector<std::unique_ptr<Listener>> ended;
+  for (std::unique_ptr<Listener>& listener : listeners_) {
+    if (listener->ended) {
+      ended.push_back(std::move(listener));
+    }
+  }
+  std::erase(listeners_, nullptr);
+  return ended;
+}
+
 void Connection::resource_updated(const std::string_view uri) const {
-  const std::scoped_lock lock{push_mutex_};
-  if (!push_ || !subscriptions_.contains(std::string{uri})) {
+  // The streams that ended are destroyed once the lock is released.
+  std::vector<std::unique_ptr<Listener>> ended;
+  resource_updated(uri, ended);
+}
+
+void Connection::resource_updated(const std::string_view uri,
+                                  std::vector<std::unique_ptr<Listener>>& ended) const {
+  {
+    const std::scoped_lock lock{push_mutex_};
+    if (push_ && subscriptions_.contains(std::string{uri})) {
+      push_(notification_message(
+          "notifications/resources/updated",
+          join({R"({"uri":)", scrydantic::escape_json_string(uri), "}"})));
+    }
+  }
+
+  const std::scoped_lock lock{listen_mutex_};
+  if (listeners_.empty()) {
     return;
   }
-  push_(notification_message(
-      "notifications/resources/updated",
-      join({R"({"uri":)", scrydantic::escape_json_string(uri), "}"})));
+  const std::string key{uri};
+  {
+    const Sending sending{sender_};
+    for (const std::unique_ptr<Listener>& listener : listeners_) {
+      if (listener->ended || listener->stop.stop_requested() ||
+          !listener->uris.contains(key)) {
+        continue;
+      }
+      // A sink that fails does not keep the update from the others.
+      try {
+        const std::optional<std::string> params = encoded(wire::ResourceUpdated{
+            .meta = {.subscription_id = Json{.text = listener->id}}, .uri = key});
+        if (params.has_value()) {
+          listener->notify(
+              notification_message("notifications/resources/updated", *params));
+        }
+      } catch (const std::exception& thrown) {
+        server_->log_line(join({"a subscription's update failed: ", thrown.what()}));
+      } catch (...) {
+        server_->log_line("a subscription's update failed: an unknown exception");
+      }
+    }
+  }
+  // The streams that ended are dropped, and destroyed by the caller once no
+  // lock is held.
+  std::ranges::move(take_ended(), std::back_inserter(ended));
+}
+
+void Server::fail(std::string message) {
+  if (!problem_.has_value()) {
+    problem_ = scrydantic::Error{};
+    problem_->message = std::move(message);
+  }
 }
 
 Server& Server::request_state_key(std::string key) {
-  if (key.size() < 32 && !problem_.has_value()) {
-    problem_ = scrydantic::Error{};
-    problem_->message = "a request state key must be at least 32 bytes";
+  if (key.size() < 32) {
+    fail("a request state key must be at least 32 bytes");
   }
   state_key_ = std::move(key);
   return *this;
@@ -474,23 +630,46 @@ Server& Server::add(std::vector<scrydantic::BoundTool<Context>> tools) {
   return add_bound(std::move(tools), {});
 }
 
-Server& Server::add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
-                          const std::span<const bool> content) {
+Server& Server::annotate(const std::string_view tool, ToolInfo info) {
   if (problem_.has_value()) {
     return *this;
   }
-  if (!content.empty() && content.size() != tools.size()) {
+  const std::span<const scrydantic::BoundTool<Context>> all = tools_.tools();
+  const auto found =
+      std::ranges::find(all, tool, &scrydantic::BoundTool<Context>::name);
+  if (found == all.end()) {
+    problem_ = scrydantic::Error{};
+    problem_->message = join({"annotate() names no tool \"", tool, "\""});
+    return *this;
+  }
+  info_[static_cast<std::size_t>(found - all.begin())] = std::move(info);
+  write_tool_lists();
+  return *this;
+}
+
+Server& Server::add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
+                          const std::span<const detail::tool_facts> facts) {
+  if (problem_.has_value()) {
+    return *this;
+  }
+  if (!facts.empty() && facts.size() != tools.size()) {
     problem_ = scrydantic::Error{};
     problem_->message = "the tools bound and the tools found differ";
     return *this;
   }
   for (std::size_t position = 0; position < tools.size(); ++position) {
-    const bool blocks = !content.empty() && content[position];
-    if (blocks) {
+    const detail::tool_facts found =
+        facts.empty() ? detail::tool_facts{} : facts[position];
+    if (found.content) {
       // Content is the result itself, which has no schema to publish.
       tools[position].output_schema.reset();
     }
-    content_.push_back(blocks);
+    content_.push_back(found.content);
+    info_.push_back({.title = std::string{found.info.title.view()},
+                     .read_only = found.info.read_only.value(),
+                     .destructive = found.info.destructive.value(),
+                     .idempotent = found.info.idempotent.value(),
+                     .open_world = found.info.open_world.value()});
   }
   std::vector<scrydantic::BoundTool<Context>> all = tools_.release();
   all.insert(all.end(), std::make_move_iterator(tools.begin()),
@@ -507,6 +686,47 @@ Server& Server::add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
   return *this;
 }
 
+Server& Server::complete_with(const PromptReference& prompt,
+                              const std::string_view argument,
+                              CompletionProvider provider) {
+  if (problem_.has_value()) {
+    return *this;
+  }
+  const auto found = std::ranges::find(prompts_, prompt.name, &BoundPrompt::name);
+  if (found == prompts_.end() || !has_argument(*found, argument)) {
+    problem_ = scrydantic::Error{};
+    problem_->message =
+        found == prompts_.end()
+            ? join({"completes() names no prompt \"", prompt.name, "\""})
+            : join({"completes() names no argument \"", argument, "\" of prompt \"",
+                    prompt.name, "\""});
+    return *this;
+  }
+  found->completions.insert_or_assign(std::string{argument}, std::move(provider));
+  return *this;
+}
+
+Server& Server::complete_with(const ResourceTemplateReference& resource,
+                              const std::string_view variable,
+                              CompletionProvider provider) {
+  if (problem_.has_value()) {
+    return *this;
+  }
+  const auto found = std::ranges::find(resources_, resource.uri, &BoundResource::uri);
+  const bool is_template = found != resources_.end() && found->is_template;
+  if (!is_template || !has_variable(*found, variable)) {
+    problem_ = scrydantic::Error{};
+    problem_->message =
+        !is_template
+            ? join({"completes() names no resource template \"", resource.uri, "\""})
+            : join({"completes() names no variable \"", variable,
+                    "\" of resource template \"", resource.uri, "\""});
+    return *this;
+  }
+  found->completions.insert_or_assign(std::string{variable}, std::move(provider));
+  return *this;
+}
+
 Server& Server::add(std::vector<BoundResource> resources) {
   if (problem_.has_value()) {
     return *this;
@@ -520,6 +740,13 @@ Server& Server::add(std::vector<BoundResource> resources) {
       problem_->message =
           taken ? join({"two resources have the URI \"", resource.uri, "\""})
                 : join({"resource \"", resource.uri, "\" has no handler"});
+      return *this;
+    }
+    if (std::string unknown = unknown_completion(resource, has_variable, "resource",
+                                                 resource.uri, "variable");
+        !unknown.empty()) {
+      problem_ = scrydantic::Error{};
+      problem_->message = std::move(unknown);
       return *this;
     }
     resources_.push_back(std::move(resource));
@@ -539,6 +766,13 @@ Server& Server::add(std::vector<BoundPrompt> prompts) {
       problem_ = scrydantic::Error{};
       problem_->message = taken ? join({"two prompts are named \"", prompt.name, "\""})
                                 : join({"prompt \"", prompt.name, "\" has no handler"});
+      return *this;
+    }
+    if (std::string unknown =
+            unknown_completion(prompt, has_argument, "prompt", prompt.name, "argument");
+        !unknown.empty()) {
+      problem_ = scrydantic::Error{};
+      problem_->message = std::move(unknown);
       return *this;
     }
     prompts_.push_back(std::move(prompt));
@@ -609,14 +843,14 @@ void Server::write_prompt_list() {
   prompt_list_ = std::move(text->text);
 }
 
-bool Server::completes() const noexcept {
+bool Server::offers_completion() const noexcept {
   return !prompts_.empty() ||
          std::ranges::any_of(resources_, &BoundResource::is_template);
 }
 
-wire::ServerCapabilities Server::capabilities(const bool handshake) const {
+wire::ServerCapabilities Server::capabilities() const {
   wire::ServerCapabilities capabilities{};
-  if (completes()) {
+  if (offers_completion()) {
     capabilities.completions = wire::CompletionsCapability{};
   }
   if (!prompts_.empty()) {
@@ -626,10 +860,10 @@ wire::ServerCapabilities Server::capabilities(const bool handshake) const {
     capabilities.logging = wire::LoggingCapability{};
   }
   if (!resources_.empty()) {
-    // A session can subscribe to a resource; 2026-07-28 would deliver updates
-    // on subscriptions/listen, which does not carry them yet.
-    capabilities.resources = wire::ResourcesCapability{
-        .subscribe = handshake ? std::optional<bool>{true} : std::nullopt};
+    // A client can subscribe to a resource: with resources/subscribe in a
+    // session, and with resourceSubscriptions on subscriptions/listen under
+    // 2026-07-28.
+    capabilities.resources = wire::ResourcesCapability{.subscribe = true};
   }
   // A server with nothing else still says that it has tools, if none yet.
   if (!tools_.tools().empty() || (resources_.empty() && prompts_.empty())) {
@@ -653,11 +887,26 @@ void Server::write_tool_lists() {
   std::vector<wire::Tool> modern;
   std::vector<wire::Tool> legacy;
   legacy_structured_.clear();
-  for (const scrydantic::BoundTool<Context>& tool : tools_.tools()) {
-    modern.push_back({.name = tool.name,
-                      .description = tool.description,
-                      .input_schema = tool.input_schema,
-                      .output_schema = tool.output_schema});
+  const std::span<const scrydantic::BoundTool<Context>> tools = tools_.tools();
+  const ToolInfo none{};
+  for (std::size_t position = 0; position < tools.size(); ++position) {
+    const scrydantic::BoundTool<Context>& tool = tools[position];
+    const ToolInfo& info = position < info_.size() ? info_[position] : none;
+    std::optional<wire::ToolAnnotations> annotations;
+    if (info.read_only.has_value() || info.destructive.has_value() ||
+        info.idempotent.has_value() || info.open_world.has_value()) {
+      annotations = wire::ToolAnnotations{.read_only_hint = info.read_only,
+                                          .destructive_hint = info.destructive,
+                                          .idempotent_hint = info.idempotent,
+                                          .open_world_hint = info.open_world};
+    }
+    modern.push_back(
+        {.name = tool.name,
+         .title = info.title.empty() ? std::nullopt : std::optional{info.title},
+         .description = tool.description,
+         .input_schema = tool.input_schema,
+         .output_schema = tool.output_schema,
+         .annotations = annotations});
     // Before 2026-07-28 an output schema had to describe an object, and
     // structured content had to be one.
     const bool structured =
@@ -836,7 +1085,8 @@ std::optional<std::string> Connection::dispatch(Request& request,
     }
     request.modern = true;
     if (const std::optional<JsonView> level = meta->find(log_level_key)) {
-      const std::optional<LogLevel> parsed = level->string().and_then(log_level_named);
+      const std::optional<LogLevel> parsed =
+          level->string().and_then(text::log_level_named);
       if (!parsed.has_value()) {
         return request.error(wire::invalid_params,
                              join({"Invalid params: _meta[\"", log_level_key,
@@ -930,7 +1180,8 @@ std::string Connection::subscribe(const Request& request, const bool subscribing
 std::string Connection::set_log_level(const Request& request) {
   const std::optional<JsonView> level = request.param("level");
   const std::optional<LogLevel> parsed =
-      level.has_value() ? level->string().and_then(log_level_named) : std::nullopt;
+      level.has_value() ? level->string().and_then(text::log_level_named)
+                        : std::nullopt;
   if (!parsed.has_value()) {
     return request.error(
         wire::invalid_params,
@@ -966,8 +1217,8 @@ std::optional<std::string> Connection::serve_feature(const Request& request,
   if (request.method == "prompts/get") {
     return get_prompt(request, notify);
   }
-  if (request.method == "completion/complete" && server_->completes()) {
-    return complete(request);
+  if (request.method == "completion/complete" && server_->offers_completion()) {
+    return complete(request, notify);
   }
   return std::nullopt;
 }
@@ -987,7 +1238,7 @@ std::string Connection::initialize(const Request& request) {
       known != nullptr ? *known : legacy_protocol_versions[0];
   const std::optional<std::string> result = encoded(wire::InitializeResult{
       .protocol_version = std::string{chosen},
-      .capabilities = server_->capabilities(true),
+      .capabilities = server_->capabilities(),
       .server_info = {.name = server_->name_, .version = server_->version_},
       .instructions = server_->instructions_,
   });
@@ -1017,7 +1268,7 @@ std::string Connection::discover(const Request& request) const {
       .meta = {.server_info = {.name = server_->name_, .version = server_->version_}},
       .result_type = "complete",
       .supported_versions = supported_versions(),
-      .capabilities = server_->capabilities(false),
+      .capabilities = server_->capabilities(),
       .instructions = server_->instructions_,
       .ttl_ms = server_->list_ttl_.count(),
       .cache_scope = wire::CacheScope::public_,
@@ -1540,66 +1791,231 @@ std::string Connection::get_prompt(const Request& request, const Notify& notify)
   return request.result(*result);
 }
 
-std::string Connection::complete(const Request& request) const {
+std::string Connection::complete(const Request& request, const Notify& notify) const {
   const std::optional<JsonView> ref = request.param("ref");
   const std::optional<JsonView> kind =
       is_object(ref) ? ref->find("type") : std::nullopt;
   const std::optional<std::string_view> type =
       kind.has_value() ? kind->string() : std::nullopt;
-  bool known = false;
+  // The providers of what the ref names, and how a log line names it.
+  const CompletionProviders* providers = nullptr;
+  std::string_view what;
+  std::string_view target;
   if (type == "ref/prompt") {
     const std::optional<JsonView> name = ref->find("name");
     const std::optional<std::string_view> text =
         name.has_value() ? name->string() : std::nullopt;
-    known = text.has_value() &&
-            std::ranges::find(server_->prompts_, *text, &BoundPrompt::name) !=
-                server_->prompts_.end();
+    const auto found = text.has_value() ? std::ranges::find(server_->prompts_, *text,
+                                                            &BoundPrompt::name)
+                                        : server_->prompts_.end();
+    if (found != server_->prompts_.end()) {
+      providers = &found->completions;
+      what = "prompt ";
+      target = found->name;
+    }
   } else if (type == "ref/resource") {
     const std::optional<JsonView> uri = ref->find("uri");
     const std::optional<std::string_view> text =
         uri.has_value() ? uri->string() : std::nullopt;
-    known = text.has_value() && std::ranges::any_of(server_->resources_,
-                                                    [&](const BoundResource& resource) {
-                                                      return resource.uri == *text;
-                                                    });
+    const auto found = text.has_value() ? std::ranges::find(server_->resources_, *text,
+                                                            &BoundResource::uri)
+                                        : server_->resources_.end();
+    if (found != server_->resources_.end()) {
+      providers = &found->completions;
+      what = "resource ";
+      target = found->uri;
+    }
   } else {
     return request.error(wire::invalid_params,
                          "Invalid params: ref must be a ref/prompt or a ref/resource");
   }
-  if (!known) {
+  if (providers == nullptr) {
     return request.error(
         wire::invalid_params,
         "Invalid params: ref names no prompt or resource of this server");
   }
-  // The server suggests no values of its own.
-  wire::CompleteResult reply{
-      .meta = std::nullopt,
-      .result_type = std::nullopt,
-      .completion = {.values = {}, .total = 0, .has_more = false}};
+
+  const std::optional<JsonView> argument = request.param("argument");
+  const std::optional<JsonView> name_value =
+      is_object(argument) ? argument->find("name") : std::nullopt;
+  const std::optional<JsonView> typed_value =
+      is_object(argument) ? argument->find("value") : std::nullopt;
+  const std::optional<std::string_view> name =
+      name_value.has_value() ? name_value->string() : std::nullopt;
+  const std::optional<std::string_view> typed =
+      typed_value.has_value() ? typed_value->string() : std::nullopt;
+  if (!name.has_value() || !typed.has_value()) {
+    return request.error(wire::invalid_params,
+                         "Invalid params: argument must have a name and a value that "
+                         "are strings");
+  }
+  CompletionRequest asked{.value = *typed, .arguments = {}};
+  const std::optional<JsonView> context = request.param("context");
+  if (context.has_value() && context->kind() != JsonKind::null && !is_object(context)) {
+    return request.error(wire::invalid_params,
+                         "Invalid params: context must be an object");
+  }
+  const std::optional<JsonView> chosen =
+      is_object(context) ? context->find("arguments") : std::nullopt;
+  if (chosen.has_value() && chosen->kind() != JsonKind::null) {
+    bool strings = chosen->kind() == JsonKind::object;
+    for (std::size_t index = 0; strings && index < chosen->size(); ++index) {
+      const std::string_view key = chosen->key_at(index).value_or("");
+      const std::optional<JsonView> value = chosen->find(key);
+      const std::optional<std::string_view> text =
+          value.has_value() ? value->string() : std::nullopt;
+      strings = text.has_value();
+      if (strings) {
+        asked.arguments.insert_or_assign(std::string{key}, std::string{*text});
+      }
+    }
+    if (!strings) {
+      return request.error(wire::invalid_params,
+                           "Invalid params: context.arguments must be an object of "
+                           "strings");
+    }
+  }
+
+  // An argument without a provider is suggested nothing.
+  Completion completion{.values = {}, .total = 0, .has_more = false};
+  const auto provider = providers->find(*name);
+  if (provider != providers->end() && provider->second) {
+    Call call{};
+    const Context call_context = context_of(request, call, notify);
+    scrydantic::Result<Completion> provided;
+    try {
+      provided = provider->second(call_context, asked);
+    } catch (const std::exception& thrown) {
+      server_->log_line(join({"completion of ", what, target, " argument ", *name,
+                              " threw: ", thrown.what()}));
+      return request.internal_error();
+    } catch (...) {
+      server_->log_line(join({"completion of ", what, target, " argument ", *name,
+                              " threw an unknown exception"}));
+      return request.internal_error();
+    }
+    if (!provided) {
+      if (!provided.error().model_message.empty()) {
+        return request.error(
+            wire::invalid_params,
+            join({"Invalid params: ", provided.error().model_message}));
+      }
+      server_->log_line(join({"completion of ", what, target, " argument ", *name,
+                              " failed: ", provided.error().message}));
+      return request.internal_error();
+    }
+    completion = std::move(*provided);
+  }
+  // A total the provider did not know stays unknown.
+  if (completion.values.size() > most_completions) {
+    completion.values.resize(most_completions);
+    completion.has_more = true;
+  }
+
+  wire::CompleteResult reply{.meta = std::nullopt,
+                             .result_type = std::nullopt,
+                             .completion = {.values = std::move(completion.values),
+                                            .total = completion.total,
+                                            .has_more = completion.has_more}};
   if (request.modern) {
     reply.meta = server_->result_meta();
     reply.result_type = "complete";
   }
   const std::optional<std::string> result = encoded(reply);
-  return result.has_value() ? request.result(*result) : request.internal_error();
+  if (!result.has_value()) {
+    server_->log_line(join({"completion of ", what, target, " argument ", *name,
+                            " suggested text that is not UTF-8"}));
+    return request.internal_error();
+  }
+  return request.result(*result);
 }
 
 std::optional<std::string> Connection::listen(const Request& request,
-                                              const Notify& notify) const {
-  if (!is_object(request.param("notifications"))) {
+                                              const Notify& notify) {
+  const std::optional<JsonView> filter = request.param("notifications");
+  if (!is_object(filter)) {
     return request.error(wire::invalid_params,
                          "Invalid params: notifications must be an object");
   }
-  // The tool list of a server does not change while it is served, so there is
-  // nothing to notify a client of. The stream opens, agrees to no notification
-  // type, and stays open until the client cancels it or the transport closes.
+  // The server's lists do not change while it is served, so it agrees to no
+  // listChanged type. Of the resources the client names, it agrees to those it
+  // has, as a session's resources/subscribe does, each once and in order.
+  auto listener = std::make_unique<Listener>();
+  listener->id = request.id;
+  std::vector<std::string> watched;
+  if (const std::optional<JsonView> uris = filter->find("resourceSubscriptions")) {
+    if (uris->kind() != JsonKind::array) {
+      return request.error(wire::invalid_params,
+                           "Invalid params: notifications.resourceSubscriptions must "
+                           "be an array of strings");
+    }
+    if (uris->size() > most_subscriptions) {
+      return request.error(
+          wire::invalid_params,
+          "Invalid params: a subscription watches at most 1024 resources");
+    }
+    for (std::size_t index = 0; index < uris->size(); ++index) {
+      const std::optional<std::string_view> uri =
+          uris->at(index).and_then(&JsonView::string);
+      if (!uri.has_value()) {
+        return request.error(wire::invalid_params,
+                             "Invalid params: notifications.resourceSubscriptions "
+                             "must be an array of strings");
+      }
+      if (find_resource(server_->resources_, *uri) != nullptr &&
+          listener->uris.emplace(*uri).second) {
+        watched.emplace_back(*uri);
+      }
+    }
+  }
   const std::optional<std::string> params = encoded(wire::SubscriptionAcknowledged{
-      .meta = {.subscription_id = Json{.text = request.id}}, .notifications = {}});
+      .meta = {.subscription_id = Json{.text = request.id}},
+      .notifications = {.resource_subscriptions =
+                            watched.empty() ? std::nullopt
+                                            : std::optional{std::move(watched)}}});
   if (!params.has_value()) {
     return request.internal_error();
   }
-  if (notify) {
+  if (!notify) {
+    // There is nowhere to send the stream.
+    return std::nullopt;
+  }
+
+  // The stream lasts until its request stops or the client is gone.
+  listener->notify = notify;
+  listener->stop = request.stop;
+  Listener* const opened = listener.get();
+  listener->on_stop.emplace(
+      request.stop, std::function<void()>{[this, opened] { unlisten(*opened); }});
+  // The streams that ended are destroyed once the lock is released, and so is
+  // this one if it does not open.
+  std::vector<std::unique_ptr<Listener>> ended;
+  const std::scoped_lock lock{listen_mutex_};
+  if (opened->ended || gone_.stop_requested()) {
+    return std::nullopt;
+  }
+  ended = take_ended();
+  if (listeners_.size() >= max_listeners_) {
+    return request.error(
+        wire::internal_error,
+        join({"Internal error: too many subscriptions are open at once (at most ",
+              std::to_string(max_listeners_), ")"}));
+  }
+  // The acknowledgment goes out with the lock held, so it comes before any
+  // update of the stream. A sink that fails leaves the stream closed.
+  try {
+    const Sending sending{sender_};
     notify(notification_message("notifications/subscriptions/acknowledged", *params));
+  } catch (const std::exception& thrown) {
+    server_->log_line(
+        join({"a subscription's acknowledgment failed: ", thrown.what()}));
+    return request.internal_error();
+  } catch (...) {
+    server_->log_line("a subscription's acknowledgment failed: an unknown exception");
+    return request.internal_error();
+  }
+  if (!opened->ended) {
+    listeners_.push_back(std::move(listener));
   }
   return std::nullopt;
 }

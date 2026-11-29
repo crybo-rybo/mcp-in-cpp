@@ -1,6 +1,7 @@
 #include "routing.hpp"
 
 #include "jsonrpc.hpp"
+#include "text.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,8 @@ namespace {
 using jsonrpc::join;
 using scrydantic::JsonKind;
 using scrydantic::JsonView;
+using text::iequals;
+using text::is_tchar;
 
 constexpr std::string_view sentinel_open = "=?base64?";
 constexpr std::string_view sentinel_close = "?=";
@@ -38,22 +41,6 @@ constexpr std::string_view sentinel_close = "?=";
   }
   return std::ranges::all_of(value,
                              [](const char c) { return c >= 0x20 && c <= 0x7E; });
-}
-
-// Whether a character may be in an HTTP token (RFC 9110, `tchar`).
-[[nodiscard]] bool is_tchar(const char c) {
-  constexpr std::string_view marks = "!#$%&'*+-.^_`|~";
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-         marks.find(c) != std::string_view::npos;
-}
-
-[[nodiscard]] char lower(const char c) {
-  return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-}
-
-[[nodiscard]] bool iequals(const std::string_view a, const std::string_view b) {
-  return std::ranges::equal(
-      a, b, [](const char x, const char y) { return lower(x) == lower(y); });
 }
 
 // Where in the schema a value lies: the root, a property reached through

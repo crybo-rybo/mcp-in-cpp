@@ -48,11 +48,22 @@ enum class CacheScope : std::uint8_t {
   private_[[= name{"private"}]],
 };
 
+// The hints of a tool; one not given is left out, and a client assumes the
+// protocol's default.
+struct[[ = rename_all{camel_case}, = skip_null ]] ToolAnnotations {
+  std::optional<bool> read_only_hint;
+  std::optional<bool> destructive_hint;
+  std::optional<bool> idempotent_hint;
+  std::optional<bool> open_world_hint;
+};
+
 struct[[ = rename_all{camel_case}, = skip_null ]] Tool {
   std::string name;
+  std::optional<std::string> title;
   std::string description;
   Json input_schema;
   std::optional<Json> output_schema;
+  std::optional<ToolAnnotations> annotations;
 };
 
 struct ToolsCapability {};
@@ -138,9 +149,9 @@ struct[[ = rename_all{camel_case}, = skip_null ]] GetPromptResult {
   std::vector<mcp::PromptMessage> messages;
 };
 
-struct[[= rename_all{camel_case}]] Completion {
+struct[[ = rename_all{camel_case}, = skip_null ]] Completion {
   std::vector<std::string> values;
-  std::int64_t total{};
+  std::optional<std::int64_t> total;
   bool has_more{};
 };
 
@@ -226,13 +237,25 @@ struct SubscriptionMeta {
   [[= name{"io.modelcontextprotocol/subscriptionId"}]] Json subscription_id;
 };
 
-struct NoNotifications {};
+// The notification types of a subscriptions/listen stream: those the client
+// asks for, and those the server agrees to. This library's server lists do not
+// change while it is served, so it agrees to no `listChanged` type, only to
+// the updates of its resources, and its client asks for no other.
+struct[[ = rename_all{camel_case}, = skip_null ]] SubscriptionFilter {
+  std::optional<std::vector<std::string>> resource_subscriptions;
+};
 
-// The parameters of `notifications/subscriptions/acknowledged`. The server has
-// nothing to notify a client of yet, so it agrees to an empty set.
+// The parameters of `notifications/subscriptions/acknowledged`.
 struct SubscriptionAcknowledged {
   [[= name{"_meta"}]] SubscriptionMeta meta;
-  NoNotifications notifications;
+  SubscriptionFilter notifications;
+};
+
+// The parameters of `notifications/resources/updated` on a
+// subscriptions/listen stream.
+struct ResourceUpdated {
+  [[= name{"_meta"}]] SubscriptionMeta meta;
+  std::string uri;
 };
 
 // What a client sends.
@@ -330,6 +353,20 @@ struct[[= skip_null]] CompleteParams {
   CompletionArgument argument;
   std::optional<CompletionContext> context;
   CompletionReference ref;
+};
+
+// The params of subscriptions/listen: the notification types the client asks
+// for on the stream.
+struct[[= skip_null]] ListenParams {
+  [[= name{"_meta"}]] std::optional<RequestMeta> meta;
+  SubscriptionFilter notifications;
+};
+
+// The params of resources/subscribe and resources/unsubscribe, before
+// 2026-07-28.
+struct[[= skip_null]] SubscribeParams {
+  [[= name{"_meta"}]] std::optional<RequestMeta> meta;
+  std::string uri;
 };
 
 // The params of logging/setLevel, before 2026-07-28.

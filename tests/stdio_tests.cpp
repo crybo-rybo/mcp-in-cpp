@@ -347,10 +347,17 @@ namespace {
 // An output stream that a test can wait on for some text.
 class Watched : public std::streambuf {
 public:
-  bool wait_for(const std::string_view text) {
+  // Waits until `text` has been written `times` times.
+  bool wait_for(const std::string_view text, const std::size_t times = 1) {
     std::unique_lock lock{mutex_};
-    return changed_.wait_for(lock, std::chrono::seconds{10},
-                             [&] { return written_.find(text) != std::string::npos; });
+    return changed_.wait_for(lock, std::chrono::seconds{10}, [&] {
+      std::size_t found = 0;
+      for (std::size_t at = written_.find(text); at != std::string::npos;
+           at = written_.find(text, at + text.size())) {
+        ++found;
+      }
+      return found >= times;
+    });
   }
 
   std::string text() {
@@ -410,4 +417,118 @@ TEST_CASE("a call that waits for the client gives up when the input ends") {
   feed.close();
   serving.join();
   CHECK(watched.text().find(R"("isError":true)") != std::string::npos);
+}
+
+namespace listened_on_stdio {
+
+[[= mcp::resource{.uri = "test://feed"}]] inline std::string feed() { return "new"; }
+
+[[= mcp::tool{"Add two integers"}]] inline std::int32_t add(std::int32_t a,
+                                                            std::int32_t b) {
+  return a + b;
+}
+
+} // namespace listened_on_stdio
+
+TEST_CASE("serve_stdio writes a subscription's updates until the client cancels it, "
+          "or the input ends") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^listened_on_stdio>();
+  Feed feed;
+  std::istream in{&feed};
+  Watched watched;
+  std::ostream out{&watched};
+  // One worker, which an open subscription does not hold.
+  std::jthread serving{
+      [&] { CHECK(mcp::serve_stdio(server, in, out, {.concurrency = 1}) == 0); }};
+  struct Closing {
+    Feed& feed;
+    ~Closing() { feed.close(); }
+  } closing{feed};
+
+  const std::string_view filter =
+      R"("notifications":{"resourceSubscriptions":["test://feed"]})";
+  feed.push(modern(R"("s")", "subscriptions/listen", filter));
+  feed.push(modern(R"("t")", "subscriptions/listen", filter));
+  feed.push(modern("1", "tools/call", R"("name":"add","arguments":{"a":1,"b":1})"));
+  REQUIRE(watched.wait_for(called("1", text_content("2", false), "2")));
+  REQUIRE(
+      watched.wait_for(R"("io.modelcontextprotocol/subscriptionId":"t"},)"
+                       R"("notifications":{"resourceSubscriptions":["test://feed"]})"));
+
+  const std::string to_s =
+      R"({"jsonrpc":"2.0","method":"notifications/resources/updated",)"
+      R"("params":{"_meta":{"io.modelcontextprotocol/subscriptionId":"s"},)"
+      R"("uri":"test://feed"}})";
+  const std::string_view to_t =
+      R"("io.modelcontextprotocol/subscriptionId":"t"},"uri":"test://feed")";
+  server.resource_updated("test://feed");
+  REQUIRE(watched.wait_for(to_s));
+  REQUIRE(watched.wait_for(to_t));
+
+  // Once a later request is answered, the cancellation before it has been read.
+  feed.push(cancelled(R"("s")"));
+  feed.push(modern("2", "tools/call", R"("name":"add","arguments":{"a":2,"b":2})"));
+  REQUIRE(watched.wait_for(called("2", text_content("4", false), "4")));
+  server.resource_updated("test://feed");
+  REQUIRE(watched.wait_for(to_t, 2));
+
+  feed.close();
+  serving.join();
+  // The input ended, which ends the subscription that was left.
+  server.resource_updated("test://feed");
+  const std::vector<std::string> lines = sorted_lines(watched.text());
+  CHECK(std::ranges::count(lines, to_s) == 1);
+  CHECK(std::ranges::count_if(lines, [to_t](const std::string& line) {
+          return line.find(to_t) != std::string::npos;
+        }) == 2);
+  // Two acknowledgments, two calls, and three updates.
+  CHECK(lines.size() == 7);
+}
+
+TEST_CASE("serve_stdio ends a subscription whose id a later request reuses") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^listened_on_stdio>();
+  Feed feed;
+  std::istream in{&feed};
+  Watched watched;
+  std::ostream out{&watched};
+  std::jthread serving{
+      [&] { CHECK(mcp::serve_stdio(server, in, out, {.concurrency = 1}) == 0); }};
+  struct Closing {
+    Feed& feed;
+    ~Closing() { feed.close(); }
+  } closing{feed};
+
+  // A client must not reuse the id of a subscription still open. The one it
+  // displaces could no longer be cancelled, so it ends.
+  const std::string_view filter =
+      R"("notifications":{"resourceSubscriptions":["test://feed"]})";
+  const std::string_view acknowledged =
+      R"("io.modelcontextprotocol/subscriptionId":"s"},)"
+      R"("notifications":{"resourceSubscriptions":["test://feed"]})";
+  feed.push(modern(R"("s")", "subscriptions/listen", filter));
+  REQUIRE(watched.wait_for(acknowledged));
+  feed.push(modern(R"("s")", "subscriptions/listen", filter));
+  REQUIRE(watched.wait_for(acknowledged, 2));
+
+  const std::string to_s =
+      R"({"jsonrpc":"2.0","method":"notifications/resources/updated",)"
+      R"("params":{"_meta":{"io.modelcontextprotocol/subscriptionId":"s"},)"
+      R"("uri":"test://feed"}})";
+  server.resource_updated("test://feed");
+  REQUIRE(watched.wait_for(to_s));
+
+  // Cancelling the id ends the one that took it, which leaves none.
+  feed.push(cancelled(R"("s")"));
+  feed.push(modern("1", "tools/call", R"("name":"add","arguments":{"a":1,"b":1})"));
+  REQUIRE(watched.wait_for(called("1", text_content("2", false), "2")));
+  server.resource_updated("test://feed");
+
+  feed.close();
+  serving.join();
+  const std::vector<std::string> lines = sorted_lines(watched.text());
+  CHECK(std::ranges::count(lines, to_s) == 1);
+  // Two acknowledgments, one update, and one call.
+  CHECK(lines.size() == 4);
 }

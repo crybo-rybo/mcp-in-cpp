@@ -101,6 +101,14 @@ public:
   /// Says that the channel is gone, such as when the server's process ended.
   /// Every call that waits fails with `why`, and so does every later one.
   virtual void closed(ClientError why) = 0;
+
+  /// Says that the server's own stream, on which it sends what belongs to no
+  /// request, is gone while the channel stays: the GET stream of a handshake
+  /// session over HTTP, which the server does not offer, or which could not be
+  /// opened again. The subscriptions that wait for updates on it end with
+  /// `why`, and a later subscription asks Channel::listen_again(). A channel
+  /// without such a stream never calls it.
+  virtual void stream_lost(ClientError why) { static_cast<void>(why); }
 };
 
 /// Carries the messages of one client to one server and back.
@@ -131,6 +139,16 @@ public:
   /// HTTP request does under 2026-07-28. When it did not, the client sends
   /// `notifications/cancelled`.
   virtual bool abandon(std::string_view id) = 0;
+
+  /// Tries again to open the server's own stream, which Incoming::stream_lost()
+  /// said was lost, as the client asks before it subscribes in a handshake
+  /// session. The messages sent after this call should reach the server once
+  /// the stream is open, and a stream that cannot be opened is reported
+  /// through stream_lost() again. It may be called from several threads at
+  /// once.
+  /// @return Whether it tries, or the stream is open already. The default does
+  /// not try, as for a stream that cannot come back.
+  virtual bool listen_again() { return false; }
 
   /// Ends the channel. Once it returns, the channel calls its Incoming no more.
   virtual void close() = 0;

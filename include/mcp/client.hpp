@@ -13,6 +13,10 @@
 ///         client->call_tool("forecast", mcp::Json{R"({"city":"Oslo"})"});
 ///     mcp::Reply<weather::Forecast> forecast =
 ///         client->call<^^weather::forecast>({.city = "Oslo", .days = 3});
+///     mcp::Reply<std::vector<std::string>> cities =
+///         client->call<^^weather::cities>();
+///     mcp::Reply<mcp::Subscription> watching = client->subscribe(
+///         "weather://Oslo/alerts", [](std::string_view uri) { /* read it */ });
 ///
 /// Nothing a server sends and nothing a transport does makes a client throw:
 /// every call returns a Reply. Calls block, and several threads may call one
@@ -21,6 +25,7 @@
 /// This header is not included by <mcp/mcp.hpp>.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <concepts>
 #include <cstddef>
@@ -40,6 +45,7 @@
 #include <meta>
 #include <optional>
 #include <scrydantic/scrydantic.hpp>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -96,7 +102,8 @@ struct LogMessage {
 /// `input_required`: the client runs the handlers on the calling thread, in the
 /// order of the questions' keys, and sends the request again, as a new
 /// request, with their answers and the server's `requestState`. In a handshake
-/// session the server sends a request of its own, which the client answers on
+/// session the server sends a request of its own, while a call runs or, over
+/// HTTP, on the session's own stream at any time, which the client answers on
 /// a thread it starts for that request; 2026-07-28 has no such requests, so a
 /// server of that revision that sends one is told -32601. A handler may take
 /// as long as a person takes: while any handler runs, the time limits of the
@@ -248,6 +255,11 @@ struct Tool {
   std::optional<scrydantic::Json> output_schema{};
   /// The tool's annotations object, as the server wrote it, if it gave one.
   std::optional<scrydantic::Json> annotations{};
+
+  /// The tool's title and the hints of its annotations that are booleans. The
+  /// title is `title`, or else the annotations' own `title`, as the protocol
+  /// ranks them. What is malformed or unknown is passed over.
+  [[nodiscard]] ToolInfo info() const;
 };
 
 /// What a tool call returned.
@@ -339,25 +351,60 @@ struct PromptResult {
   std::vector<PromptMessage> messages{};
 };
 
-/// Names a prompt whose argument complete() completes.
-struct PromptReference {
-  std::string name{};
-};
+/// Receives the URI of a resource that the server says has changed, for
+/// Client::subscribe(). The URI may be that of a part of a resource the
+/// subscription watches, as the protocol allows.
+using ResourceUpdated = std::function<void(std::string_view uri)>;
 
-/// Names a resource template whose variable complete() completes, by its URI
-/// template as the server lists it.
-struct ResourceTemplateReference {
-  std::string uri{};
-};
+/// Receives why a subscription ended without the caller ending it, for
+/// Client::subscribe().
+using SubscriptionEnded = std::function<void(const ClientError& why)>;
 
-/// What a server suggests for an argument, from `completion/complete`.
-struct Completion {
-  /// The suggestions, the most fitting first.
-  std::vector<std::string> values{};
-  /// How many suggestions there are in all, if the server knows.
-  std::optional<std::int64_t> total{};
-  /// Whether there are more suggestions than `values` holds.
-  bool has_more{};
+namespace detail {
+
+struct Watch;
+struct Hub;
+
+} // namespace detail
+
+/// A subscription to the updates of resources, from Client::subscribe().
+///
+/// It is a handle that may be moved and not copied. Destroying it ends the
+/// subscription, as cancel() does. An empty handle, made by the default
+/// constructor or moved from, watches nothing.
+class Subscription {
+public:
+  Subscription() noexcept;
+  ~Subscription();
+  Subscription(Subscription&& other) noexcept;
+  /// Ends the subscription this handle holds, then takes the other's.
+  Subscription& operator=(Subscription&& other) noexcept;
+  Subscription(const Subscription&) = delete;
+  Subscription& operator=(const Subscription&) = delete;
+
+  /// Ends the subscription. Under 2026-07-28 the client closes the stream of
+  /// its `subscriptions/listen` request over HTTP, and sends
+  /// `notifications/cancelled` for it otherwise. In a handshake session it
+  /// sends `resources/unsubscribe` for each URI that no other subscription of
+  /// the client watches, and waits for the answer 5 seconds at most, or
+  /// ClientOptions::timeout when that is shorter.
+  ///
+  /// Once it returns, the subscription's handlers are not called again, and
+  /// one that was running has returned, unless it is that handler that calls
+  /// cancel(). Calling it again, or once the client is gone, does nothing.
+  void cancel() noexcept;
+
+  /// Whether the subscription is in force: false once it has been cancelled,
+  /// once it has ended on its own, and once the client is gone.
+  [[nodiscard]] bool active() const noexcept;
+
+  /// The URIs it watches, as subscribe() was given them, each once.
+  [[nodiscard]] std::span<const std::string> uris() const noexcept;
+
+private:
+  friend class Client;
+  explicit Subscription(std::shared_ptr<detail::Watch> watch) noexcept;
+  std::shared_ptr<detail::Watch> watch_;
 };
 
 namespace detail {
@@ -374,6 +421,28 @@ consteval std::meta::info call_value_of(const std::meta::info function) {
   return type;
 }
 
+// Whether `function` is a non-static member function, which a server binds as
+// a member of a toolbox.
+consteval bool is_toolbox_member(const std::meta::info function) {
+  return std::meta::is_function(function) && std::meta::is_class_member(function) &&
+         !std::meta::is_static_member(function);
+}
+
+// Whether a member function carries mcp::tool.
+consteval bool carries_tool(const std::meta::info function) {
+  return std::ranges::contains(scrydantic::annotated_functions_of(
+                                   std::meta::parent_of(function), ^^scrydantic::tool),
+                               function);
+}
+
+// The position of a tool member function among the tools of its class, as
+// the class's toolbox binding lists them.
+consteval std::size_t tool_position(const std::meta::info function) {
+  const std::vector<std::meta::info> tools = scrydantic::annotated_functions_of(
+      std::meta::parent_of(function), ^^scrydantic::tool);
+  return static_cast<std::size_t>(std::ranges::find(tools, function) - tools.begin());
+}
+
 // The error of a typed call whose arguments did not encode.
 [[nodiscard]] ClientError unsendable(const scrydantic::Error& error);
 // The error of a typed call whose tool reported a failure: its text.
@@ -388,11 +457,22 @@ consteval std::meta::info call_value_of(const std::meta::info function) {
 // servers wrap a result that is not an object, or nothing for any other form.
 [[nodiscard]] std::optional<scrydantic::Json> wrapped_result(const ToolResult& result);
 
-// Whether a function carries an annotation of this type.
+// Whether a function carries an annotation of this type, or of a
+// specialization of this class template.
 consteval bool carries(const std::meta::info function,
                        const std::meta::info annotation) {
-  return std::meta::is_function(function) &&
-         !std::meta::annotations_of_with_type(function, annotation).empty();
+  if (!std::meta::is_function(function)) {
+    return false;
+  }
+  if (std::meta::is_type(annotation)) {
+    return !std::meta::annotations_of_with_type(function, annotation).empty();
+  }
+  return std::ranges::any_of(std::meta::annotations_of(function),
+                             [annotation](const std::meta::info note) {
+                               const std::meta::info type = std::meta::type_of(note);
+                               return std::meta::has_template_arguments(type) &&
+                                      std::meta::template_of(type) == annotation;
+                             });
 }
 
 // The annotation that a function carries, or `none` when it carries none, so
@@ -402,11 +482,76 @@ consteval Annotation carried(const std::meta::info function, const Annotation no
   return carries(function, ^^Annotation) ? annotation_of<Annotation>(function) : none;
 }
 
+// Whether a typed call of `function` may leave out its arguments: no field of
+// them is required, so an object of their defaults stands for them, and a
+// default argument the call leaves out is the server's to fill in. A lone
+// aggregate parameter with a default argument does not qualify: the aggregate
+// is the whole argument object, which the server is always given, so that
+// default argument is never used, and leaving the arguments out would not
+// mean what it means in C++.
+template <typename Arguments>
+consteval bool leaves_out(const std::meta::info function) {
+  for (const scrydantic::FieldDescriptor& field : scrydantic::fields_v<Arguments>) {
+    if (field.required) {
+      return false;
+    }
+  }
+  if (!std::meta::is_function(function)) {
+    return true;
+  }
+  for (const std::meta::info parameter : std::meta::parameters_of(function)) {
+    if (std::meta::has_default_argument(parameter) &&
+        std::meta::dealias(std::meta::remove_cvref(std::meta::type_of(parameter))) ==
+            std::meta::dealias(^^Arguments)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether a typed call of `function` may leave out its arguments, as
+// leaves_out() says. A function that does not carry mcp::tool qualifies, so
+// that call() itself reports it.
+template <typename Arguments>
+consteval bool call_leaves_out(const std::meta::info function) {
+  return !carries(function, ^^scrydantic::tool) || leaves_out<Arguments>(function);
+}
+
+// Whether a typed read of `function` may leave out its arguments: as for a
+// call, and the URI has no variable, which would have no value to fill it. A
+// function that does not carry mcp::resource qualifies, so that read() itself
+// reports it.
+template <typename Arguments>
+consteval bool read_leaves_out(const std::meta::info function) {
+  if (!carries(function, ^^resource)) {
+    return true;
+  }
+  return leaves_out<Arguments>(function) &&
+         !is_uri_template(annotation_of<resource>(function).uri.view());
+}
+
+// Whether a typed prompt of `function` may leave out its arguments, as a call
+// may. A function that does not carry mcp::prompt qualifies, so that prompt()
+// itself reports it.
+template <typename Arguments>
+consteval bool prompt_leaves_out(const std::meta::info function) {
+  return !carries(function, ^^mcp::prompt) || leaves_out<Arguments>(function);
+}
+
 // Why a typed read cannot read `function`, or empty.
 template <typename Arguments>
 consteval std::string_view read_problem(const std::meta::info function) {
   if (!carries(function, ^^resource)) {
     return "read<^^f>() reads a function that carries mcp::resource";
+  }
+  return resource_problem<Arguments>(annotation_of<resource>(function).uri.view());
+}
+
+// Why a typed subscription cannot watch `function`, or empty.
+template <typename Arguments>
+consteval std::string_view subscribe_problem(const std::meta::info function) {
+  if (!carries(function, ^^resource)) {
+    return "subscribe<^^f>() watches a function that carries mcp::resource";
   }
   return resource_problem<Arguments>(annotation_of<resource>(function).uri.view());
 }
@@ -581,8 +726,10 @@ public:
   /// declaration's: the arguments are the parameters the server does not
   /// supply itself, such as an mcp::Progress or a std::stop_token, and the
   /// result is what the function returns, a Result unwrapped, and nothing for
-  /// a function that returns void or Status. Otherwise it is call<T>().
-  /// @tparam Function Reflection of a function that carries mcp::tool.
+  /// a function that returns void or Status. Otherwise it is call<T>(). A tool
+  /// that requires no argument may be called without them, as below.
+  /// @tparam Function Reflection of a function that carries mcp::tool, such as
+  /// `^^ns::f`, or of a member function of a toolbox class, such as `^^Box::f`.
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function,
@@ -590,10 +737,57 @@ public:
   Reply<typename[:detail::call_value_of(Function):]>
   call(const scrydantic::arguments_t<Function, Context, Binding>& arguments,
        const CallOptions& options = {}) {
-    static constexpr auto described = scrydantic::describe<Function, Context>();
-    return call<typename[:detail::call_value_of(Function):]>(described[0].name,
-                                                             arguments, options);
+    if constexpr (detail::is_toolbox_member(Function)) {
+      // A member is described with its toolbox, as the server binds it.
+      static_assert(detail::carries_tool(Function),
+                    "call<^^f>() calls a function that carries mcp::tool");
+      if constexpr (!detail::carries_tool(Function)) {
+        return std::unexpected(ClientError{.fault = Fault::protocol});
+      } else {
+        static constexpr auto described =
+            scrydantic::describe<typename[:std::meta::parent_of(Function):], Context>();
+        return call<typename[:detail::call_value_of(Function):]>(
+            described[detail::tool_position(Function)].name, arguments, options);
+      }
+    } else {
+      static constexpr auto described = scrydantic::describe<Function, Context>();
+      return call<typename[:detail::call_value_of(Function):]>(described[0].name,
+                                                               arguments, options);
+    }
   }
+
+  /// Calls a tool by its declaration without arguments, as `call<^^f>()` or
+  /// `call<^^f>(options)`, which are `call<^^f>({}, options)`.
+  ///
+  /// It is for a tool that requires no argument: one whose parameters are
+  /// only those the server supplies itself and those with a default argument,
+  /// which the server fills in. A tool whose one parameter is an aggregate
+  /// with a default argument needs the aggregate, since the server never uses
+  /// that default argument. A tool that requires an argument does not compile
+  /// without it.
+  /// @tparam Function Reflection of a function that carries mcp::tool.
+  /// @tparam Options Leave deduced: mcp::CallOptions, or none.
+  /// @tparam Binding Leave defaulted: the function as the calling translation
+  /// unit declares it.
+  template <std::meta::info Function, std::same_as<CallOptions>... Options,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(
+        sizeof...(Options) <= 1 &&
+        detail::call_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+            Function))
+  Reply<typename[:detail::call_value_of(Function):]> call(const Options&... options) {
+    return call<Function, Binding>({}, options...);
+  }
+
+  // A tool that requires an argument, without its arguments.
+  template <std::meta::info Function, std::same_as<CallOptions>... Options,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(sizeof...(Options) <= 1 &&
+             !detail::call_leaves_out<
+                 scrydantic::arguments_t<Function, Context, Binding>>(Function))
+  Reply<typename[:detail::call_value_of(Function):]> call(const Options&...) =
+      delete ("call<^^f>() leaves out the arguments of a tool that requires none; "
+              "this tool requires an argument, so give them: call<^^f>({...})");
 
   /// The resources the server offers, from every page of its list. A list
   /// that does not end within 1000 pages fails with Fault::protocol.
@@ -639,8 +833,11 @@ public:
   /// values. Arguments that the URI cannot carry, such as an object, an empty
   /// value, or a `{+name}` value that would read back otherwise, fail with
   /// Fault::protocol, unsent. The result is what the function returns, a
-  /// Result unwrapped, read as read<T>() reads it.
-  /// @tparam Function Reflection of a function that carries mcp::resource.
+  /// Result unwrapped, read as read<T>() reads it. A resource without
+  /// variables whose function requires no argument may be read without them,
+  /// as below.
+  /// @tparam Function Reflection of a function that carries mcp::resource, a
+  /// member function of a toolbox class included.
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function,
@@ -651,18 +848,184 @@ public:
     using Arguments = scrydantic::arguments_t<Function, Context, Binding>;
     static_assert(detail::read_problem<Arguments>(Function).empty(),
                   detail::read_problem<Arguments>(Function));
-    static constexpr mcp::resource annotation =
-        detail::carried(Function, mcp::resource{.uri = ""});
-    scrydantic::Result<scrydantic::Json> encoded = scrydantic::encode(arguments);
-    if (!encoded) {
-      return std::unexpected(detail::unsendable(encoded.error()));
-    }
-    Reply<std::string> uri = detail::expand_uri(annotation.uri.view(), *encoded);
+    Reply<std::string> uri = uri_of<Function>(arguments);
     if (!uri) {
       return std::unexpected(std::move(uri).error());
     }
     return read<typename[:detail::read_value_of(Function):]>(*uri, options);
   }
+
+  /// Reads a resource by its declaration without arguments, as `read<^^f>()`
+  /// or `read<^^f>(options)`, which are `read<^^f>({}, options)`.
+  ///
+  /// It is for a resource whose URI has no variable and whose function
+  /// requires no argument, as call<^^f>() is for a tool. A resource that
+  /// needs an argument does not compile without it.
+  /// @tparam Function Reflection of a function that carries mcp::resource.
+  /// @tparam Options Leave deduced: mcp::CallOptions, or none.
+  /// @tparam Binding Leave defaulted: the function as the calling translation
+  /// unit declares it.
+  template <std::meta::info Function, std::same_as<CallOptions>... Options,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(
+        sizeof...(Options) <= 1 &&
+        detail::read_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+            Function))
+  Reply<typename[:detail::read_value_of(Function):]> read(const Options&... options) {
+    return read<Function, Binding>({}, options...);
+  }
+
+  // A resource that requires an argument, without its arguments.
+  template <std::meta::info Function, std::same_as<CallOptions>... Options,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(sizeof...(Options) <= 1 &&
+             !detail::read_leaves_out<
+                 scrydantic::arguments_t<Function, Context, Binding>>(Function))
+  Reply<typename[:detail::read_value_of(Function):]> read(const Options&...) =
+      delete ("read<^^f>() leaves out the arguments of a resource that requires none; "
+              "this resource requires an argument, such as a variable of its URI, so "
+              "give them: read<^^f>({...})");
+
+  /// Subscribes to the updates of a resource: `updated` is called with the URI
+  /// each time the server says that the resource has changed, until the
+  /// subscription ends. Read the resource after this returns, to have what it
+  /// holds from then on; an update that comes before is not delivered.
+  ///
+  /// Under 2026-07-28 the client sends `subscriptions/listen` with the URI in
+  /// `resourceSubscriptions`, and returns once the server acknowledges it. In
+  /// a handshake session it sends `resources/subscribe`, and the updates come
+  /// on the session's own stream: the output of a server on stdio, or the
+  /// stream of the session's GET over HTTP, which a server that offers none
+  /// fails with Fault::transport, and one that wants authorization for it with
+  /// Fault::unauthorized. When that stream was lost, a later subscription
+  /// opens it again first. Either way the caller sees the same thing.
+  ///
+  /// A server that does not declare `resources.subscribe` fails with
+  /// Fault::protocol, unsent. A URI the server will not watch is
+  /// Fault::rejected: with the server's own error in a handshake session,
+  /// usually -32002, and under 2026-07-28, where the acknowledgment leaves the
+  /// URI out, with -32602 and the URI in the error's data. The options' time
+  /// limit and stop token apply to subscribing, not to the subscription.
+  ///
+  /// The handlers run on a thread of the client's own, one call at a time for
+  /// all of the client's subscriptions, in the order the server sent the
+  /// updates. A handler may call the client, such as to read the resource
+  /// again, and may cancel any subscription, its own included; the updates of
+  /// the others wait while it runs. What it throws is caught and dropped. An
+  /// update the same as one that waits is dropped, and a handler that falls
+  /// more than 1024 updates behind ends its subscription.
+  /// Destroying the client ends every subscription without calling `ended`,
+  /// waits for a handler that runs to return, and leaves the handles empty of
+  /// effect, so they may outlive it.
+  /// @param uri The resource's URI, as it is read.
+  /// @param updated Receives the URI of each update.
+  /// @param ended Called once, after the last update, when the subscription
+  /// ends without the caller ending it: its stream ended or the server ended
+  /// it, the server's own stream is gone, or the connection is. By then the
+  /// client has released it on the wire, as cancel() does. Nothing is sent
+  /// again: subscribe again, and read the resource again, to go on.
+  /// @return The subscription, or why it could not be made.
+  Reply<Subscription> subscribe(std::string_view uri, ResourceUpdated updated,
+                                SubscriptionEnded ended,
+                                const CallOptions& options = {});
+
+  /// Subscribes to the updates of a resource, as above, without being told
+  /// when the subscription ends; active() on the handle says whether it is in
+  /// force.
+  Reply<Subscription> subscribe(std::string_view uri, ResourceUpdated updated,
+                                const CallOptions& options = {});
+
+  /// Subscribes to the updates of several resources at once, as one
+  /// subscription: one `subscriptions/listen` request under 2026-07-28, and a
+  /// `resources/subscribe` for each URI in a handshake session. It fails as a
+  /// whole when the server will not watch one of them, and watches none. The
+  /// options' time limit is that of the whole call, not of each URI.
+  /// @param uris The resources' URIs, such as a `std::vector<std::string>`.
+  Reply<Subscription> subscribe(std::span<const std::string> uris,
+                                ResourceUpdated updated, SubscriptionEnded ended,
+                                const CallOptions& options = {});
+
+  /// Subscribes to the updates of several resources at once, as above,
+  /// without being told when the subscription ends.
+  Reply<Subscription> subscribe(std::span<const std::string> uris,
+                                ResourceUpdated updated,
+                                const CallOptions& options = {});
+
+  /// Subscribes to the updates of a resource by its declaration, which a header
+  /// shared with the server provides. The URI is made as read<^^f>() makes it,
+  /// and the rest is subscribe() by URI. A resource without variables whose
+  /// function requires no argument may be watched without them, as below.
+  /// @tparam Function Reflection of a function that carries mcp::resource.
+  /// @tparam Binding Leave defaulted: the function as the calling translation
+  /// unit declares it.
+  template <std::meta::info Function,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+  Reply<Subscription>
+  subscribe(const scrydantic::arguments_t<Function, Context, Binding>& arguments,
+            ResourceUpdated updated, SubscriptionEnded ended,
+            const CallOptions& options = {}) {
+    using Arguments = scrydantic::arguments_t<Function, Context, Binding>;
+    static_assert(detail::subscribe_problem<Arguments>(Function).empty(),
+                  detail::subscribe_problem<Arguments>(Function));
+    Reply<std::string> uri = uri_of<Function>(arguments);
+    if (!uri) {
+      return std::unexpected(std::move(uri).error());
+    }
+    return subscribe(std::string_view{*uri}, std::move(updated), std::move(ended),
+                     options);
+  }
+
+  /// Subscribes to the updates of a resource by its declaration, as above,
+  /// without being told when the subscription ends.
+  template <std::meta::info Function,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+  Reply<Subscription>
+  subscribe(const scrydantic::arguments_t<Function, Context, Binding>& arguments,
+            ResourceUpdated updated, const CallOptions& options = {}) {
+    return subscribe<Function, Binding>(arguments, std::move(updated), {}, options);
+  }
+
+  /// Subscribes to the updates of a resource by its declaration without
+  /// arguments, as `subscribe<^^f>(updated)`, which is
+  /// `subscribe<^^f>({}, updated)`, for a resource that read<^^f>() reads
+  /// without them.
+  // The handlers' types are deduced, so that `{}` before a handler is the
+  // arguments, and `{}` after one the options.
+  template <std::meta::info Function,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(
+        detail::read_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+            Function))
+  Reply<Subscription> subscribe(std::convertible_to<ResourceUpdated> auto&& updated,
+                                std::convertible_to<SubscriptionEnded> auto&& ended,
+                                const CallOptions& options = {}) {
+    return subscribe<Function, Binding>(
+        {}, ResourceUpdated{std::forward<decltype(updated)>(updated)},
+        SubscriptionEnded{std::forward<decltype(ended)>(ended)}, options);
+  }
+
+  /// Subscribes to the updates of a resource by its declaration without
+  /// arguments, as above, without being told when the subscription ends.
+  template <std::meta::info Function,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(
+        detail::read_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+            Function))
+  Reply<Subscription> subscribe(ResourceUpdated updated,
+                                const CallOptions& options = {}) {
+    return subscribe<Function, Binding>({}, std::move(updated), {}, options);
+  }
+
+  // A resource that requires an argument, without its arguments.
+  template <std::meta::info Function, typename Handler, typename... Rest>
+    requires(std::convertible_to<const Handler&, ResourceUpdated> &&
+             !detail::read_leaves_out<scrydantic::arguments_t<
+                 Function, Context,
+                 typename[:scrydantic::binding_of(Function, ^^Context):]>>(Function))
+  Reply<Subscription> subscribe(const Handler&, const Rest&...) =
+      delete ("subscribe<^^f>(updated) leaves out the arguments of a resource that "
+              "requires none; this resource requires an argument, such as a variable "
+              "of its URI, so give them: subscribe<^^f>({...}, updated)");
 
   /// The prompts the server offers, from every page of their list, as
   /// list_resources() reads it.
@@ -687,8 +1050,10 @@ public:
   /// server's binding reads back: a string as it is, and a number or a boolean
   /// as JSON spells it. An argument left empty, as a default argument may be,
   /// is not sent. One that is not text, a number or a boolean fails with
-  /// Fault::protocol, unsent.
-  /// @tparam Function Reflection of a function that carries mcp::prompt.
+  /// Fault::protocol, unsent. A prompt that requires no argument may be
+  /// rendered without them, as below.
+  /// @tparam Function Reflection of a function that carries mcp::prompt, a
+  /// member function of a toolbox class included.
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function,
@@ -711,6 +1076,36 @@ public:
     }
     return get_prompt(name, *texts, options);
   }
+
+  /// Renders a prompt by its declaration without arguments, as
+  /// `prompt<^^f>()` or `prompt<^^f>(options)`, which are
+  /// `prompt<^^f>({}, options)`.
+  ///
+  /// It is for a prompt that requires no argument, as call<^^f>() is for a
+  /// tool. A prompt that requires an argument does not compile without it.
+  /// @tparam Function Reflection of a function that carries mcp::prompt.
+  /// @tparam Options Leave deduced: mcp::CallOptions, or none.
+  /// @tparam Binding Leave defaulted: the function as the calling translation
+  /// unit declares it.
+  template <std::meta::info Function, std::same_as<CallOptions>... Options,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(
+        sizeof...(Options) <= 1 &&
+        detail::prompt_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+            Function))
+  Reply<PromptResult> prompt(const Options&... options) {
+    return prompt<Function, Binding>({}, options...);
+  }
+
+  // A prompt that requires an argument, without its arguments.
+  template <std::meta::info Function, std::same_as<CallOptions>... Options,
+            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+    requires(sizeof...(Options) <= 1 &&
+             !detail::prompt_leaves_out<
+                 scrydantic::arguments_t<Function, Context, Binding>>(Function))
+  Reply<PromptResult> prompt(const Options&...) =
+      delete ("prompt<^^f>() leaves out the arguments of a prompt that requires none; "
+              "this prompt requires an argument, so give them: prompt<^^f>({...})");
 
   /// Asks the server to suggest values for an argument of a prompt, as a
   /// person types it.
@@ -740,6 +1135,20 @@ private:
   Reply<ToolResult> call_tool_text(std::string_view name, std::string_view arguments,
                                    const CallOptions& options);
 
+  // The URI of a resource's declaration, with the variables of its template
+  // filled in from `arguments`.
+  template <std::meta::info Function, typename Arguments>
+  static Reply<std::string> uri_of(const Arguments& arguments) {
+    static constexpr mcp::resource annotation =
+        detail::carried(Function, mcp::resource{.uri = ""});
+    scrydantic::Result<scrydantic::Json> encoded = scrydantic::encode(arguments);
+    if (!encoded) {
+      return std::unexpected(detail::unsendable(encoded.error()));
+    }
+    return detail::expand_uri(annotation.uri.view(), *encoded);
+  }
+
+  friend struct detail::Hub;
   struct State;
   explicit Client(std::unique_ptr<State> state) noexcept;
   std::unique_ptr<State> state_;

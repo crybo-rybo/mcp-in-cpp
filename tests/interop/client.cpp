@@ -8,10 +8,11 @@
 // timeout so short that the handshake goes out too, as it does to a server
 // that is slow to start. Each time it checks what the server said of itself,
 // lists the tools, calls them by name and with types, and checks a tool's
-// error, progress, and cancellation. It exits non-zero on the first
-// difference.
+// error, progress, and cancellation, and a subscription to a resource's
+// updates. It exits non-zero on the first difference.
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <future>
@@ -141,7 +142,7 @@ void exercise(const mcp::Command& command, const Case& each) {
   }
   check(tag, "tool names", names,
         std::vector<std::string>{"forecast", "add", "refuse", "count",
-                                 "wait_for_cancel", "cancellations"});
+                                 "wait_for_cancel", "cancellations", "touch"});
   const mcp::Tool& forecast = tools->front();
   check(tag, "forecast description", forecast.description,
         std::string{"Get the forecast for a city"});
@@ -213,6 +214,33 @@ void exercise(const mcp::Command& command, const Case& each) {
         std::optional{mcp::Fault::cancelled});
   check(tag, "the server saw the cancellation",
         client.call<Sum>("cancellations", mcp::Json{R"({"at_least":1})"})->result, 1);
+
+  // A subscription hears the update the server announces, and none once it
+  // is cancelled.
+  std::mutex heard_mutex;
+  std::condition_variable heard_changed;
+  std::vector<std::string> heard;
+  mcp::Reply<mcp::Subscription> watching =
+      client.subscribe("zoo://feed", [&](const std::string_view uri) {
+        {
+          const std::scoped_lock lock{heard_mutex};
+          heard.emplace_back(uri);
+        }
+        heard_changed.notify_all();
+      });
+  check(tag, "a subscription is made",
+        watching.has_value() ? std::string{"made"} : watching.error().message,
+        std::string{"made"});
+  const mcp::Reply<mcp::ToolResult> touched =
+      client.call_tool("touch", mcp::Json{R"({"uri":"zoo://feed"})"});
+  check(tag, "the server announces an update", touched.has_value(), true);
+  {
+    std::unique_lock lock{heard_mutex};
+    heard_changed.wait_for(lock, 10s, [&heard] { return !heard.empty(); });
+    check(tag, "the update is heard", heard, std::vector<std::string>{"zoo://feed"});
+  }
+  watching->cancel();
+  check(tag, "a cancelled subscription is not in force", watching->active(), false);
 
   // A server that exits once its input ends is not signalled.
   const auto start = std::chrono::steady_clock::now();

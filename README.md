@@ -20,7 +20,8 @@ struct Alert {
   [[= mcp::description{"Hours from now"}]] std::int32_t in_hours{};
 };
 
-[[= mcp::tool{"Get the forecast for a city"}]]
+[[= mcp::tool{"Get the forecast for a city"},
+  = mcp::tool_info{.title = "Forecast", .read_only = true}]]
 Forecast forecast([[= mcp::description{"City name"}]] std::string city,
                   [[= mcp::range{.min = 1, .max = 7}]] std::int32_t days = 1);
 
@@ -46,6 +47,35 @@ supported types, constraints, validators, and the annotations re-exported under
 `mcp::`. [`examples/weather.cpp`](examples/weather.cpp) is a complete server
 running over stdio or HTTP.
 
+## Stateful servers
+
+Member functions take the same annotations. Add a `std::shared_ptr` of the
+class, and its tools, resources, and prompts all reach that one object, which
+lives as long as the server:
+
+```cpp
+class Notes {
+public:
+  [[= mcp::tool{"Save a note"}]]
+  std::int32_t save(std::string text);
+
+  [[= mcp::resource{.uri = "notes://{id}"}]]
+  mcp::Result<std::string> note(std::int32_t id);
+
+  [[= mcp::prompt{"Summarize the notes"}]]
+  std::string summarize(std::int32_t limit = 10);
+
+private:
+  std::mutex mutex_;  // calls run side by side
+  std::vector<std::string> notes_;
+};
+
+server.add(std::make_shared<Notes>());
+```
+
+A class may have any mix of the three. A client that shares the header calls
+them by declaration too: `client->call<^^Notes::save>({.text = "hi"})`.
+
 ## Client
 
 `mcp::Client` connects to any MCP server over stdio, Streamable HTTP, or
@@ -70,17 +100,27 @@ int main() {
   // Typed calls via shared declarations (no server definitions needed in the client).
   mcp::Reply<weather::Forecast> forecast =
       client->call<^^weather::forecast>({.city = "Oslo", .days = 3});
+  // Leave the arguments out when none is required.
+  mcp::Reply<std::vector<std::string>> cities = client->call<^^weather::cities>();
   mcp::Reply<std::vector<weather::Alert>> alerts =
       client->read<^^weather::alerts>({.city = "Oslo"});
   mcp::Reply<mcp::PromptResult> plan =
       client->prompt<^^weather::plan_trip>({.city = "Oslo"});
+
+  // Hear each change of a resource until the handle is destroyed.
+  mcp::Reply<mcp::Subscription> watching = client->subscribe<^^weather::alerts>(
+      {.city = "Oslo"}, [](std::string_view uri) { /* read it again */ });
 }
 ```
 
 Every call returns `mcp::Reply<T>` (`std::expected<T, mcp::ClientError>`) and
 never throws. Calls are thread-safe, support timeouts and `std::stop_token`
-cancellation, and follow list pagination automatically. See
-[`examples/client.cpp`](examples/client.cpp) for a standalone stdio CLI client.
+cancellation, and follow list pagination automatically. A subscription works
+the same in both eras (`subscriptions/listen` or `resources/subscribe`): its
+handler runs on a thread of the client's and may call the client, and an
+optional second handler hears when the subscription ends on its own, so that
+the caller can subscribe again. See [`examples/client.cpp`](examples/client.cpp)
+for a standalone stdio CLI client.
 
 ## Streamable HTTP
 
@@ -118,12 +158,22 @@ auto client = mcp::connect("http://127.0.0.1:8000/mcp", http,
   (stateless) and `2025-11-25` / `2025-06-18` (session handshake). Passes all
   scored server scenarios in the official
   [MCP conformance suite](https://github.com/modelcontextprotocol/conformance)
-  and all client scenarios except OAuth and two `2025-11-25` GET-stream tests.
+  and all client scenarios except OAuth.
 - **Tools, resources, and prompts** — Register namespaces, single functions, or
-  stateful toolboxes (`std::shared_ptr<T>`). Tools return typed values (text +
+  stateful toolboxes (`std::shared_ptr<T>`) whose member tools, resources, and
+  prompts share one object. Tools return typed values (text +
   structured content) or raw `mcp::Content` blocks; refuse calls with
-  `mcp::fail("...")`. Resources support fixed URIs, `{var}` / `{+path}` URI
-  templates, and handshake subscriptions (`Server::resource_updated`).
+  `mcp::fail("...")`. `mcp::tool_info` gives a tool a display title and the
+  hints (read-only, destructive, idempotent, open-world) a host reads to decide
+  whether to ask before a call; `Server::annotate` does the same at run time.
+  Resources support fixed URIs, `{var}` / `{+path}` URI templates, and update
+  subscriptions in both eras (`subscriptions/listen` or `resources/subscribe`),
+  which `Server::resource_updated` notifies and `Client::subscribe` hears.
+- **Completion** — `[[= mcp::completes{city_names}]]` on a prompt or
+  resource-template parameter names a function (or a toolbox member,
+  `&Library::genres`) that suggests values as a person types, given the other
+  arguments already chosen. Scoped-enum parameters suggest their enumerators by
+  default; `Server::completes` sets a provider at run time.
 - **Context & client interaction** — Take `mcp::Progress`, `mcp::Logger`,
   `std::stop_token`, `mcp::Elicitation` (typed forms or raw JSON Schema),
   `mcp::Sampling`, or `mcp::Roots` in any parameter position. They are injected
@@ -131,18 +181,17 @@ auto client = mcp::connect("http://127.0.0.1:8000/mcp", http,
   protocol eras.
 - **Transports** — `mcp::serve_stdio` (concurrent worker pool), `mcp::launch`
   (POSIX subprocess lifecycle), `mcp::connect(in, out)`, `mcp::HttpEndpoint` and
-  `mcp::connect(url, http)` (JSON + SSE streaming, Host/Origin validation,
-  bearer auth hook), in-process `mcp::connect(server)` for testing, plus
-  `mcp::Connection` and `mcp::Channel` for custom transports.
+  `mcp::connect(url, http)` (JSON + SSE streaming, a session's GET stream,
+  resuming with `Last-Event-ID`, Host/Origin validation, bearer auth hook),
+  in-process `mcp::connect(server)` for testing, plus `mcp::Connection` and
+  `mcp::Channel` for custom transports.
 
 Tools run concurrently, so they must be safe to call side by side:
 `mcp::serve_stdio` runs up to eight requests at once
 (`StdioOptions::concurrency`; set it to 1 to run them in order), and an HTTP
 server that handles requests on several threads calls the endpoint from each.
 
-**Not yet implemented:** OAuth authorization flows, client-side standalone GET
-streams and change subscriptions, `2026-07-28` push notifications on
-`subscriptions/listen`, URL elicitation, custom completion providers, and
+**Not yet implemented:** OAuth authorization flows, URL elicitation, and
 `mcp::launch` on Windows.
 
 ## Requirements

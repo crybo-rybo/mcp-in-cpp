@@ -38,6 +38,9 @@ namespace declared {
 [[= mcp::prompt{.description = "Plan a trip", .name = "plan_trip"}]] std::string
     plan(std::string city, std::int32_t days, mcp::Logger logger, bool rainy = false);
 
+[[= mcp::prompt{"Pick a book"}]] std::string pick(std::string genre = "any",
+                                                  std::int32_t count = 1);
+
 } // namespace declared
 
 namespace {
@@ -185,6 +188,12 @@ TEST_CASE("a typed read sends the declaration's URI, filled in") {
   CHECK(opened.client->read<^^declared::blob>({}) ==
         std::vector<std::byte>{std::byte{1}, std::byte{2}});
   CHECK(opened.script->sent().back().name == "data://blob");
+  // Without arguments, which it requires none of.
+  CHECK(opened.client->read<^^declared::blob>() ==
+        std::vector<std::byte>{std::byte{1}, std::byte{2}});
+  const Sent bare = opened.script->sent().back();
+  CHECK(bare.message ==
+        request(bare.id, "resources/read", modern_params(R"("uri":"data://blob")")));
 }
 
 TEST_CASE("a typed read decodes what the function returns, or fails with mismatch") {
@@ -277,6 +286,19 @@ TEST_CASE("a typed prompt sends its arguments as the text the server reads") {
         request(sent.id, "prompts/get",
                 modern_params(R"("arguments":{"city":"Lima","days":"1"},)"
                               R"("name":"plan_trip")")));
+
+  // Without arguments, every default argument is left out, and so are the
+  // arguments themselves.
+  REQUIRE(opened.client->prompt<^^declared::pick>().has_value());
+  sent = opened.script->sent().back();
+  CHECK(sent.message ==
+        request(sent.id, "prompts/get", modern_params(R"("name":"pick")")));
+  REQUIRE(opened.client->prompt<^^declared::pick>({.genre = "crime", .count = {}})
+              .has_value());
+  sent = opened.script->sent().back();
+  CHECK(sent.message ==
+        request(sent.id, "prompts/get",
+                modern_params(R"("arguments":{"genre":"crime"},"name":"pick")")));
 }
 
 // Lists.

@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace mcp::detail {
 
@@ -50,22 +51,36 @@ void Dispatcher::submit(std::string message) {
     job->key = id->to_json().text;
   }
   job->message = std::move(message);
+  // A request that reuses the id of one still open, which a client must not
+  // send, takes its place, so the one it displaces could no longer be
+  // cancelled: it is stopped.
+  std::shared_ptr<Job> displaced;
   {
     const std::scoped_lock lock{mutex_};
     if (!job->key.empty()) {
-      running_[job->key] = job;
+      displaced = std::exchange(running_[job->key], job);
     }
     queue_.push_back(std::move(job));
   }
   ready_.notify_one();
+  // Stopped with the lock released, as cancel() does.
+  if (displaced != nullptr) {
+    displaced->stop.request_stop();
+  }
 }
 
 void Dispatcher::cancel_all() {
-  const std::scoped_lock lock{mutex_};
-  for (const auto& [key, job] : running_) {
-    job->stop.request_stop();
+  std::vector<std::shared_ptr<Job>> jobs;
+  {
+    const std::scoped_lock lock{mutex_};
+    jobs.reserve(running_.size() + queue_.size());
+    for (const auto& [key, job] : running_) {
+      jobs.push_back(job);
+    }
+    jobs.insert(jobs.end(), queue_.begin(), queue_.end());
   }
-  for (const std::shared_ptr<Job>& job : queue_) {
+  // Stopped with the lock released, as cancel() does.
+  for (const std::shared_ptr<Job>& job : jobs) {
     job->stop.request_stop();
   }
 }
@@ -77,6 +92,9 @@ void Dispatcher::finish() {
   }
   ready_.notify_all();
   workers_.clear();
+  // The subscriptions still open end with the workers, so that nothing is
+  // written once this returns.
+  cancel_all();
 }
 
 void Dispatcher::reply(const std::optional<std::string>& response) const {
@@ -94,9 +112,18 @@ void Dispatcher::cancel(const std::optional<JsonView>& params) {
     return;
   }
   // A request that is not known has been answered already, or never came.
-  const std::scoped_lock lock{mutex_};
-  if (const auto found = running_.find(id->to_json().text); found != running_.end()) {
-    found->second->stop.request_stop();
+  std::shared_ptr<Job> job;
+  {
+    const std::scoped_lock lock{mutex_};
+    if (const auto found = running_.find(id->to_json().text); found != running_.end()) {
+      job = std::move(found->second);
+      running_.erase(found);
+    }
+  }
+  // Stopped with the lock released, since stopping a subscription waits for
+  // an update that is being written to it.
+  if (job != nullptr) {
+    job->stop.request_stop();
   }
 }
 
@@ -113,6 +140,7 @@ void Dispatcher::work() {
       queue_.pop_front();
     }
     const std::stop_token stop = job->stop.get_token();
+    bool open = false;
     if (!stop.stop_requested()) {
       // Nothing of a cancelled call is written, its progress included.
       const Notify notify = [this, stop](const std::string_view message) {
@@ -125,8 +153,13 @@ void Dispatcher::work() {
       if (!stop.stop_requested()) {
         reply(response);
       }
+      // A request answered with nothing is a subscription, which stays open
+      // until the client cancels it.
+      open = !response.has_value() && !stop.stop_requested();
     }
-    forget(*job);
+    if (!open) {
+      forget(*job);
+    }
   }
 }
 

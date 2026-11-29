@@ -2,6 +2,7 @@
 // same process, and over a server it launches as a child process.
 #include "programs.hpp"
 #include "support.hpp"
+#include "updates.hpp"
 
 #include <algorithm>
 #include <array>
@@ -84,6 +85,23 @@ inline int expected{0};
 }
 
 } // namespace piped
+
+namespace piped_feed {
+
+[[= mcp::resource{.uri = "piped://feed"}]] inline std::string feed() { return "fed"; }
+
+[[= mcp::resource{.uri = "piped://gate"}]] inline std::string gate() { return "open"; }
+
+} // namespace piped_feed
+
+namespace weather {
+
+// The example server's resource, as a header shared with it declares it. A
+// subscription needs its URI only.
+[[= mcp::resource{.uri = "weather://{city}/alerts"}]] std::string
+    alerts(std::string city);
+
+} // namespace weather
 
 namespace {
 
@@ -387,6 +405,59 @@ TEST_CASE("closing a client over streams waits for the server's stream to end") 
   REQUIRE(closing.wait_for(patience) == std::future_status::ready);
 }
 
+TEST_CASE("a subscription over streams hears its updates until it is cancelled, in "
+          "each era") {
+  mcp::Server server{"piped", "0.2.0"};
+  server.add<^^piped_feed>();
+  for (const mcp::Era era : eras) {
+    INFO(static_cast<int>(era));
+    Served served{server, options(era)};
+    mcp::Reply<mcp::Client>& client = served.client();
+    REQUIRE(client.has_value());
+    mcp::Client& open = *client;
+    updates::Inbox feed;
+    updates::Inbox gate;
+    std::mutex mutex;
+    std::vector<std::string> read;
+    const mcp::ResourceUpdated record = feed.updated();
+    mcp::Reply<mcp::Subscription> watching = open.subscribe(
+        "piped://feed",
+        [&](const std::string_view uri) {
+          // The handler may call the client.
+          const mcp::Reply<std::string> text = open.read<std::string>(uri);
+          {
+            const std::scoped_lock lock{mutex};
+            read.push_back(text.value_or("failed"));
+          }
+          record(uri);
+        },
+        feed.ended());
+    REQUIRE(watching.has_value());
+    mcp::Reply<mcp::Subscription> other =
+        open.subscribe("piped://gate", gate.updated(), gate.ended());
+    REQUIRE(other.has_value());
+    server.resource_updated("piped://feed");
+    CHECK(feed.await(1) == std::vector<std::string>{"piped://feed"});
+    {
+      const std::scoped_lock lock{mutex};
+      CHECK(read == std::vector<std::string>{"fed"});
+    }
+    watching->cancel();
+    server.resource_updated("piped://feed");
+    server.resource_updated("piped://gate");
+    CHECK(gate.await(1) == std::vector<std::string>{"piped://gate"});
+    CHECK(feed.uris().size() == 1);
+
+    // The server's output ends, and the subscription with it.
+    served.wires().down.close();
+    const std::optional<mcp::ClientError> why = gate.await_end();
+    REQUIRE(why.has_value());
+    CHECK(why->fault == mcp::Fault::transport);
+    CHECK_FALSE(other->active());
+    CHECK(feed.ends() == 0);
+  }
+}
+
 // Over a child process.
 
 namespace {
@@ -547,7 +618,7 @@ TEST_CASE("a launched server opens in either era and serves its tools") {
       names.push_back(tool.name);
     }
     CHECK(names == std::vector<std::string>{"forecast", "cities", "download_archive",
-                                            "set_home", "watch"});
+                                            "watch", "set_home", "refresh_alerts"});
 
     const mcp::Reply<mcp::ToolResult> called =
         client->call_tool("forecast", mcp::Json{R"({"city":"Oslo","days":2})"});
@@ -961,4 +1032,30 @@ TEST_CASE("launching servers leaks no descriptor, to the client or to other serv
     REQUIRE(others.back().has_value());
   }
   CHECK(listed() == alone);
+}
+
+TEST_CASE("a launched server's resource is watched by its declaration, in each era") {
+  const std::string weather = weather_example();
+  for (const mcp::Era era : eras) {
+    INFO(static_cast<int>(era));
+    mcp::Reply<mcp::Client> client = mcp::launch({.command = weather}, options(era));
+    REQUIRE(client.has_value());
+    updates::Inbox inbox;
+    mcp::Reply<mcp::Subscription> watching =
+        client->subscribe<^^weather::alerts>({.city = "Oslo"}, inbox.updated());
+    REQUIRE(watching.has_value());
+    const auto refresh = [&client](const std::string_view city) {
+      const std::string arguments = R"({"city":")" + std::string{city} + R"("})";
+      REQUIRE(client->call_tool("refresh_alerts", arguments).has_value());
+    };
+    refresh("Oslo");
+    CHECK(inbox.await(1) == std::vector<std::string>{"weather://Oslo/alerts"});
+    refresh("Lima");
+    refresh("Oslo");
+    CHECK(inbox.await(2) ==
+          std::vector<std::string>{"weather://Oslo/alerts", "weather://Oslo/alerts"});
+    watching->cancel();
+    refresh("Oslo");
+    CHECK(inbox.uris().size() == 2);
+  }
 }

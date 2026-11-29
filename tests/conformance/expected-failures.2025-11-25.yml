@@ -6,13 +6,6 @@
 server: []
 # The client (tests/conformance/client.cpp).
 client:
-  # The standalone GET stream of a session, and resuming a stream through it
-  # with Last-Event-ID, which come with change subscriptions.
-  - sse-retry
-  # The scenario's server sends elicitation/create on the standalone GET
-  # stream rather than on the stream of the tool call, so the client needs
-  # that stream to be asked. The defaults themselves are filled in.
-  - elicitation-sep1034-client-defaults
   # OAuth, which a later slice adds. A 401 fails with Fault::unauthorized.
   - auth/metadata-default
   - auth/metadata-var1

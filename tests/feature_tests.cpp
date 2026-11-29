@@ -99,11 +99,12 @@ TEST_CASE("a namespace's resources, prompts and tools are all added") {
   mcp::Connection connection{server};
 
   CHECK(connection.handle(modern("1", "server/discover")) ==
-        modern_result(
-            "1", R"("cacheScope":"public","capabilities":{"completions":{},)"
-                 R"("prompts":{},"resources":{},"tools":{}},"resultType":"complete",)"
-                 R"("supportedVersions":["2026-07-28","2025-11-25","2025-06-18"],)"
-                 R"("ttlMs":0)"));
+        modern_result("1",
+                      R"("cacheScope":"public","capabilities":{"completions":{},)"
+                      R"("prompts":{},"resources":{"subscribe":true},"tools":{}},)"
+                      R"("resultType":"complete",)"
+                      R"("supportedVersions":["2026-07-28","2025-11-25","2025-06-18"],)"
+                      R"("ttlMs":0)"));
 }
 
 TEST_CASE("resources/list lists the resources and the templates list the rest") {

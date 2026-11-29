@@ -87,6 +87,12 @@ struct HttpOptions {
   /// How many handshake sessions are kept at once. A new one beyond that
   /// replaces the one that has been idle longest.
   std::size_t max_sessions{1024};
+  /// How many `subscriptions/listen` streams are open at once, over all the
+  /// clients of 2026-07-28. One more is refused with an error until one ends.
+  /// That revision does not tell clients apart, so nothing bounds one client:
+  /// one that holds every stream keeps the others from listening. Zero counts
+  /// as one.
+  std::size_t max_listen_streams{1024};
 };
 
 /// The MCP endpoint of a Streamable HTTP server.
