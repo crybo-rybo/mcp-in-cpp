@@ -384,7 +384,7 @@ TEST_CASE("a toolbox with no tools offers its resources and prompts") {
                          R"("uri":"catalog://items/4/a/b"})"));
 }
 
-TEST_CASE("a toolbox lives as long as the server, and a null one adds nothing") {
+TEST_CASE("a toolbox lives as long as the server, and a null one is a mistake") {
   std::weak_ptr<stock::Catalog> watched;
   {
     mcp::Server server{"sample", "0.0.1"};
@@ -405,7 +405,8 @@ TEST_CASE("a toolbox lives as long as the server, and a null one adds nothing") 
 
   mcp::Server empty{"sample", "0.0.1"};
   empty.add(std::shared_ptr<stock::Library>{});
-  CHECK(empty.status());
+  REQUIRE_FALSE(empty.status().has_value());
+  CHECK(empty.status().error().message == "a toolbox is null");
   CHECK(empty.tools().empty());
   CHECK(empty.resources().empty());
   CHECK(empty.prompts().empty());

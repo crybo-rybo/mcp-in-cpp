@@ -225,7 +225,8 @@ public:
   /// have any of the three, but must have one.
   /// @tparam Toolbox Class, `const` for a const toolbox.
   /// @tparam Tools, Resources, Prompts Leave defaulted, as for add<Entity>().
-  /// @param toolbox Toolbox to share. A null pointer adds nothing.
+  /// @param toolbox Toolbox to share. A null pointer adds nothing and makes
+  /// the server's status() fail.
   /// @param options What tool argument decoding accepts beyond strict rules;
   /// strict by default.
   template <typename Toolbox, typename Tools = typename
@@ -238,6 +239,7 @@ public:
     static_assert(problem.empty(), problem);
     if constexpr (problem.empty()) {
       if (toolbox == nullptr) {
+        fail("a toolbox is null");
         return *this;
       }
       logs_ = logs_ || detail::takes_logger(^^Toolbox);
@@ -263,9 +265,9 @@ public:
   Server& add(std::vector<BoundPrompt> prompts);
 
   /// Whether the server can be served. It cannot when two of its tools share a
-  /// name or one has no handler, or when two resources share a URI or two
-  /// prompts a name; the error says which. A Connection to such
-  /// a server answers every request with an internal error.
+  /// name or one has no handler, when two resources share a URI or two
+  /// prompts a name, or when a toolbox added is null; the error says which. A
+  /// Connection to such a server answers every request with an internal error.
   [[nodiscard]] Status status() const;
 
   /// Writes one line to the server's log, as the server does for a failure of
@@ -303,6 +305,9 @@ private:
   // or is empty when none does.
   Server& add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
                     std::span<const bool> content);
+
+  // Makes status() fail with `message`, unless it fails already.
+  void fail(std::string message);
 
   // Writes the tool lists again after the tools changed.
   void write_tool_lists();

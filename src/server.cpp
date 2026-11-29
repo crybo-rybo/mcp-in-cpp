@@ -446,10 +446,16 @@ void Connection::resource_updated(const std::string_view uri) const {
       join({R"({"uri":)", scrydantic::escape_json_string(uri), "}"})));
 }
 
-Server& Server::request_state_key(std::string key) {
-  if (key.size() < 32 && !problem_.has_value()) {
+void Server::fail(std::string message) {
+  if (!problem_.has_value()) {
     problem_ = scrydantic::Error{};
-    problem_->message = "a request state key must be at least 32 bytes";
+    problem_->message = std::move(message);
+  }
+}
+
+Server& Server::request_state_key(std::string key) {
+  if (key.size() < 32) {
+    fail("a request state key must be at least 32 bytes");
   }
   state_key_ = std::move(key);
   return *this;
