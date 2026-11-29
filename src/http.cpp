@@ -386,7 +386,8 @@ std::size_t HttpRequest::header_count(const std::string_view name) const {
 
 struct HttpEndpoint::State {
   State(const Server& served, HttpOptions chosen)
-      : server{&served}, options{std::move(chosen)}, modern{served} {}
+      : server{&served}, options{std::move(chosen)},
+        modern{served, options.max_listen_streams} {}
 
   const Server* server;
   HttpOptions options;

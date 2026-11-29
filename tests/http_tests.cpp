@@ -620,6 +620,50 @@ TEST_CASE("a subscription that cannot open is answered with JSON") {
                        "an array of strings"));
 }
 
+TEST_CASE("an endpoint keeps as many subscription streams open as its options say") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^watched>();
+  mcp::HttpEndpoint endpoint{
+      server, {.keepalive = std::chrono::seconds{30}, .max_listen_streams = 1}};
+  std::stop_source gone;
+  Recorded stream;
+  std::jthread streaming{[&] {
+    endpoint.handle({.method = "POST",
+                     .headers = modern_headers("subscriptions/listen"),
+                     .body = watch_request},
+                    stream, gone.get_token());
+  }};
+  while (!stream.wrote("subscriptions/acknowledged")) {
+    std::this_thread::yield();
+  }
+
+  // The endpoint's one stream is open, whichever client holds it.
+  const Recorded refused =
+      post(endpoint, modern_headers("subscriptions/listen"),
+           modern("8", "subscriptions/listen", R"("notifications":{})"));
+  CHECK(refused.header("Content-Type") == "application/json");
+  CHECK(refused.body ==
+        support::error("8", -32603,
+                       "Internal error: too many subscriptions are open at once (at "
+                       "most 1)"));
+
+  // Once it ends, another opens.
+  gone.request_stop();
+  streaming.join();
+  std::stop_source later;
+  Recorded reopened;
+  std::jthread listening{[&] {
+    endpoint.handle({.method = "POST",
+                     .headers = modern_headers("subscriptions/listen"),
+                     .body = watch_request},
+                    reopened, later.get_token());
+  }};
+  while (!reopened.wrote("subscriptions/acknowledged")) {
+    std::this_thread::yield();
+  }
+  later.request_stop();
+}
+
 namespace asks_http {
 
 struct Name {

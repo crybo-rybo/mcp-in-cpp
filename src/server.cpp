@@ -240,9 +240,6 @@ abilities_in(const std::optional<JsonView>& capabilities) {
 // subscribe to.
 constexpr std::size_t most_subscriptions = 1024;
 
-// How many subscriptions/listen streams one connection keeps open at once.
-constexpr std::size_t most_listeners = 1024;
-
 // Marks the thread that sends to a connection's listeners while it holds their
 // lock, for as long as it does.
 class Sending {
@@ -496,7 +493,8 @@ void Server::resource_updated(const std::string_view uri) const {
   }
 }
 
-Connection::Connection(const Server& server) : server_{&server} {
+Connection::Connection(const Server& server, const std::size_t max_listen_streams)
+    : server_{&server}, max_listeners_{std::max<std::size_t>(max_listen_streams, 1)} {
   const std::scoped_lock lock{server.registry_->mutex};
   server.registry_->connections.push_back(this);
 }
@@ -2005,9 +2003,11 @@ std::optional<std::string> Connection::listen(const Request& request,
     return std::nullopt;
   }
   ended = take_ended();
-  if (listeners_.size() >= most_listeners) {
-    return request.error(wire::internal_error,
-                         "Internal error: at most 1024 subscriptions are open at once");
+  if (listeners_.size() >= max_listeners_) {
+    return request.error(
+        wire::internal_error,
+        join({"Internal error: too many subscriptions are open at once (at most ",
+              std::to_string(max_listeners_), ")"}));
   }
   // The acknowledgment goes out with the lock held, so it comes before any
   // update of the stream. A sink that fails leaves the stream closed.

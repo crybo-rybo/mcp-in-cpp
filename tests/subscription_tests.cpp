@@ -450,7 +450,8 @@ TEST_CASE("a subscription watches at most 1024 resources, and a connection keeps
   }
   CHECK(connection.handle(listen("2000", "{}"), sink) ==
         error("2000", -32603,
-              "Internal error: at most 1024 subscriptions are open at once"));
+              "Internal error: too many subscriptions are open at once (at most "
+              "1024)"));
   // One that ends makes room for another.
   streams.front().request_stop();
   CHECK(connection.handle(listen("2001", "{}"), sink) == std::nullopt);

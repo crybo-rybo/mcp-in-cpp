@@ -505,7 +505,10 @@ class Connection {
 public:
   /// @param server The server to speak for. It must outlive the connection and
   /// must not change while the connection is in use.
-  explicit Connection(const Server& server);
+  /// @param max_listen_streams How many `subscriptions/listen` streams it keeps
+  /// open at once, over all the clients it serves. One more is refused with an
+  /// error until one ends. Zero counts as one.
+  explicit Connection(const Server& server, std::size_t max_listen_streams = 1024);
   ~Connection();
   Connection(const Connection&) = delete;
   Connection& operator=(const Connection&) = delete;
@@ -646,6 +649,7 @@ private:
   // them while it holds the lock.
   mutable std::mutex listen_mutex_;
   mutable std::vector<std::unique_ptr<Listener>> listeners_;
+  const std::size_t max_listeners_;
   mutable std::atomic<std::thread::id> sender_{};
 };
 
