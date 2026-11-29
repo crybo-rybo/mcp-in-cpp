@@ -547,7 +547,7 @@ TEST_CASE("a launched server opens in either era and serves its tools") {
       names.push_back(tool.name);
     }
     CHECK(names == std::vector<std::string>{"forecast", "cities", "download_archive",
-                                            "set_home", "watch"});
+                                            "watch", "set_home"});
 
     const mcp::Reply<mcp::ToolResult> called =
         client->call_tool("forecast", mcp::Json{R"({"city":"Oslo","days":2})"});

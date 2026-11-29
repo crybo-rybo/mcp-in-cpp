@@ -1,6 +1,6 @@
-// A weather server. Every tool is a plain function: its parameters are the
-// tool's input schema, its return type is the output schema, and the
-// annotations are the descriptions a model reads.
+// A weather server. Every tool is a plain function or a member function of a
+// shared object: its parameters are the tool's input schema, its return type
+// is the output schema, and the annotations are the descriptions a model reads.
 //
 // Run it under any MCP client that starts a server as a subprocess, or by hand:
 //
@@ -22,6 +22,7 @@
 #include <iostream>
 #include <mcp/httplib.hpp>
 #include <mcp/mcp.hpp>
+#include <memory>
 #include <mutex>
 #include <stop_token>
 #include <string>
@@ -88,26 +89,6 @@ struct Alert {
          ". Read the forecast first, and its alerts.";
 }
 
-struct Confirm {
-  [[= mcp::description{"Whether to make it the home city"}]] bool confirm{};
-};
-
-// Asks the person before it acts. Under 2026-07-28 the call runs again with
-// the answer; in a handshake session it waits for it.
-[[= mcp::tool{
-    "Make a city the home city, once the person confirms"}]] mcp::Result<std::string>
-    set_home(std::string city, mcp::Elicitation ask) {
-  mcp::Result<mcp::Answer<Confirm>> answer =
-      ask.form<Confirm>("Make " + city + " the home city?");
-  if (!answer) {
-    return std::unexpected(answer.error());
-  }
-  if (answer->action != mcp::Action::accept || !answer->content->confirm) {
-    return std::string{"the home city is unchanged"};
-  }
-  return "the home city is now " + city;
-}
-
 [[= mcp::tool{"Watch a city for storm warnings for a number of seconds"}]] std::string
     watch(std::string city, [[= mcp::range{.min = 0, .max = 60}]] std::int32_t seconds,
           std::stop_token stop) {
@@ -119,12 +100,52 @@ struct Confirm {
   return "no storm warnings for " + city;
 }
 
+struct Confirm {
+  [[= mcp::description{"Whether to make it the home city"}]] bool confirm{};
+};
+
+// A toolbox: its member functions share one object, so the home city that the
+// tool sets is the one the resource reads.
+class Home {
+public:
+  // Asks the person before it acts. Under 2026-07-28 the call runs again with
+  // the answer; in a handshake session it waits for it.
+  [[= mcp::tool{
+      "Make a city the home city, once the person confirms"}]] mcp::Result<std::string>
+      set_home(std::string city, mcp::Elicitation ask) {
+    mcp::Result<mcp::Answer<Confirm>> answer =
+        ask.form<Confirm>("Make " + city + " the home city?");
+    if (!answer) {
+      return std::unexpected(answer.error());
+    }
+    if (answer->action != mcp::Action::accept || !answer->content->confirm) {
+      return std::string{"the home city is unchanged"};
+    }
+    const std::scoped_lock lock{mutex_};
+    city_ = city;
+    return "the home city is now " + city;
+  }
+
+  [[= mcp::resource{
+      .uri = "weather://home",
+      .description = "The home city, empty until one is set"}]] std::string home() {
+    const std::scoped_lock lock{mutex_};
+    return city_;
+  }
+
+private:
+  // Calls run side by side, so the state they share is guarded.
+  std::mutex mutex_;
+  std::string city_;
+};
+
 } // namespace weather
 
 int main(const int argc, const char* const argv[]) {
   mcp::Server server{"weather", "1.0.0"};
   server.instructions("Forecasts for a few cities. Call cities first.");
   server.add<^^weather>();
+  server.add(std::make_shared<weather::Home>());
   if (argc < 3 || std::string_view{argv[1]} != "--http") {
     return mcp::serve_stdio(server);
   }

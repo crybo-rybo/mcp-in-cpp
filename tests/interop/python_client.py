@@ -74,7 +74,7 @@ async def exercise(
         check(
             f"{tag} tool names",
             list(tools),
-            ["forecast", "cities", "download_archive", "set_home", "watch"],
+            ["forecast", "cities", "download_archive", "watch", "set_home"],
         )
         check(
             f"{tag} forecast description",
@@ -156,6 +156,8 @@ async def exercise(
         result = await client.call_tool("set_home", {"city": "Oslo"})
         check(f"{tag} an elicited answer is used", result.content[0].text, "the home city is now Oslo")
         check(f"{tag} the person was asked", asked, ["Make Oslo the home city?"])
+        read = await client.read_resource("weather://home")
+        check(f"{tag} a toolbox's resource reads what its tool set", read.contents[0].text, "Oslo")
 
         # Two calls of a second each run side by side.
         started = time.monotonic()
@@ -172,7 +174,11 @@ async def exercise(
         check(f"{tag} served after a cancellation", result.content[0].text, "no storm warnings for Oslo")
 
         resources = (await client.list_resources()).resources
-        check(f"{tag} resources", [str(r.uri) for r in resources], ["weather://about"])
+        check(
+            f"{tag} resources",
+            [str(r.uri) for r in resources],
+            ["weather://about", "weather://home"],
+        )
         templates = (await client.list_resource_templates()).resource_templates
         check(
             f"{tag} resource templates",
