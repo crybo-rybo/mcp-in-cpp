@@ -42,7 +42,7 @@ int main() {
 
 Schemas, strict decoding, validation, and function binding come from
 [Scrydantic](https://github.com/crybo-rybo/scrydantic) — its
-[guide](https://github.com/crybo-rybo/scrydantic/blob/v0.5.0/docs/guide.md) covers
+[guide](https://github.com/crybo-rybo/scrydantic/blob/v0.6.0/docs/guide.md) covers
 supported types, constraints, validators, and the annotations re-exported under
 `mcp::`. [`examples/weather.cpp`](examples/weather.cpp) is a complete server
 running over stdio or HTTP.
@@ -199,8 +199,8 @@ server that handles requests on several threads calls the endpoint from each.
 - **GCC 16.2 or newer** (C++26 reflection)
 - **CMake 3.30 or newer**
 
-Scrydantic 0.5.0 is fetched automatically at configure time unless an installed
-Scrydantic 0.5 is found via `find_package`.
+Scrydantic 0.6.0 is fetched automatically at configure time unless an installed
+Scrydantic 0.6 is found via `find_package`.
 
 ## Add it to your project
 
