@@ -69,6 +69,26 @@ struct Book {
 
 } // namespace library
 
+namespace exhibit {
+
+struct Placement {
+  std::string shelf;
+  std::string room = "lobby";
+};
+
+struct Display {
+  [[= mcp::description{"What to show"}]] std::string theme;
+  [[= mcp::flatten]] Placement placement;
+  std::int32_t copies = 1;
+};
+
+[[= mcp::prompt{"Plan a display"}]] inline std::string plan(const Display& display) {
+  return "Show " + std::to_string(display.copies) + " " + display.theme + " books on " +
+         display.placement.shelf + " in the " + display.placement.room + ".";
+}
+
+} // namespace exhibit
+
 namespace {
 
 mcp::Server library_server(std::vector<std::string>& log) {
@@ -205,6 +225,30 @@ TEST_CASE("prompts/list gives each prompt's arguments") {
             R"("name":"recommend"},)"
             R"({"arguments":[],"description":"Talk about a book","name":"discuss",)"
             R"("title":"Discuss"}],"resultType":"complete","ttlMs":0)"));
+}
+
+TEST_CASE("a prompt lists the arguments of a flattened member where it is declared") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^exhibit>();
+  REQUIRE(server.status());
+  mcp::Connection connection{server};
+
+  CHECK(
+      connection.handle(modern("1", "prompts/list")) ==
+      modern_result(
+          "1",
+          R"("cacheScope":"public","prompts":[)"
+          R"({"arguments":[{"description":"What to show","name":"theme","required":true},)"
+          R"({"name":"shelf","required":true},{"name":"room","required":false},)"
+          R"({"name":"copies","required":false}],"description":"Plan a display",)"
+          R"("name":"plan"}],"resultType":"complete","ttlMs":0)"));
+  CHECK(connection.handle(modern(
+            "2", "prompts/get",
+            R"("name":"plan","arguments":{"theme":"sf","shelf":"A","copies":"2"})")) ==
+        modern_result("2",
+                      R"("description":"Plan a display","messages":[{"content":)"
+                      R"({"text":"Show 2 sf books on A in the lobby.","type":"text"},)"
+                      R"("role":"user"}],"resultType":"complete")"));
 }
 
 TEST_CASE("prompts/get renders a prompt from arguments that arrive as text") {

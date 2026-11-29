@@ -798,23 +798,6 @@ BoundResource bind_resource(std::shared_ptr<Object> object = {}) {
   }
 }
 
-// The positions in fields_v<Arguments> of the fields, in the order their
-// members are declared: a function's parameters, in their order.
-template <typename Arguments> consteval std::vector<std::size_t> declaration_order() {
-  std::vector<std::size_t> order;
-  for (const std::meta::info member : std::meta::nonstatic_data_members_of(
-           ^^Arguments, std::meta::access_context::unchecked())) {
-    std::size_t field = 0;
-    for (const std::meta::info candidate : scrydantic::field_members_v<Arguments>) {
-      if (candidate == member) {
-        order.push_back(field);
-      }
-      ++field;
-    }
-  }
-  return order;
-}
-
 // Binds a prompt function, called on `object` for a member of a toolbox, or
 // without one when `Object` is void.
 template <std::meta::info Function, typename Binding, typename Object = void>
@@ -853,9 +836,8 @@ BoundPrompt bind_prompt(std::shared_ptr<Object> object = {}) {
         },
         .completions = std::move(completions),
     };
-    static constexpr std::span<const std::size_t> order =
-        std::define_static_array(declaration_order<Arguments>());
-    for (const std::size_t position : order) {
+    // In parameter order, where fields_v lists the fields by key.
+    for (const std::size_t position : scrydantic::declaration_order_v<Arguments>) {
       const scrydantic::FieldDescriptor& field =
           scrydantic::fields_v<Arguments>[position];
       bound.arguments.push_back({.name = std::string{field.key},
