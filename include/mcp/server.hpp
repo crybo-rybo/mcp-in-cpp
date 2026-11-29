@@ -249,14 +249,16 @@ public:
     if constexpr (!std::meta::is_type(Entity)) {
       constexpr std::string_view problem = detail::tool_info_diagnostic(Entity);
       static_assert(problem.empty(), problem);
-      logs_ = logs_ || detail::takes_logger(Entity);
-      if constexpr (detail::has_tools(Entity)) {
-        static constexpr std::span<const detail::tool_facts> facts =
-            std::define_static_array(detail::facts_of(Entity));
-        add_bound(scrydantic::bind<Entity, Context, Tools>(options), facts);
+      if constexpr (problem.empty()) {
+        logs_ = logs_ || detail::takes_logger(Entity);
+        if constexpr (detail::has_tools(Entity)) {
+          static constexpr std::span<const detail::tool_facts> facts =
+              std::define_static_array(detail::facts_of(Entity));
+          add_bound(scrydantic::bind<Entity, Context, Tools>(options), facts);
+        }
+        add(detail::bind_resources(Resources{}));
+        add(detail::bind_prompts(Prompts{}));
       }
-      add(detail::bind_resources(Resources{}));
-      add(detail::bind_prompts(Prompts{}));
     }
     return *this;
   }
@@ -286,7 +288,7 @@ public:
     static_assert(problem.empty(), problem);
     constexpr std::string_view info_problem = detail::tool_info_diagnostic(^^Toolbox);
     static_assert(info_problem.empty(), info_problem);
-    if constexpr (problem.empty()) {
+    if constexpr (problem.empty() && info_problem.empty()) {
       if (toolbox == nullptr) {
         fail("a toolbox is null");
         return *this;
