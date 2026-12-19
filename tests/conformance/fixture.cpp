@@ -168,29 +168,44 @@ struct Defaults {
   return answer_text("Elicitation completed: ", *answer);
 }
 
-// Titled enumerations are spelled as JSON: Scrydantic writes an enumeration's
-// names, not titles for them.
-constexpr std::string_view enum_form =
-    R"json({"properties":{)json"
-    R"json("legacyEnum":{"description":"Select one option (legacy)","enum":["opt1","opt2","opt3"],)json"
-    R"json("enumNames":["Option One","Option Two","Option Three"],"type":"string"},)json"
-    R"json("titledMulti":{"description":"Select multiple options with titles","items":{"anyOf":[)json"
-    R"json({"const":"value1","title":"First Choice"},{"const":"value2","title":"Second Choice"},)json"
-    R"json({"const":"value3","title":"Third Choice"}]},"maxItems":3,"minItems":1,"type":"array"},)json"
-    R"json("titledSingle":{"description":"Select one option with titles","oneOf":[)json"
-    R"json({"const":"value1","title":"First Option"},{"const":"value2","title":"Second Option"},)json"
-    R"json({"const":"value3","title":"Third Option"}],"type":"string"},)json"
-    R"json("untitledMulti":{"description":"Select multiple options","items":{"enum":)json"
-    R"json(["option1","option2","option3"],"type":"string"},"maxItems":3,"minItems":1,"type":"array"},)json"
-    R"json("untitledSingle":{"description":"Select one option","enum":["option1","option2","option3"],)json"
-    R"json("type":"string"}},"required":[],"type":"object"})json";
+enum class LegacyOption : std::uint8_t { opt1, opt2, opt3 };
+enum class UntitledOption : std::uint8_t { option1, option2, option3 };
+enum class TitledSingleOption : std::uint8_t {
+  value1[[= mcp::title{"First Option"}]],
+  value2[[= mcp::title{"Second Option"}]],
+  value3[[= mcp::title{"Third Option"}]],
+};
+enum class TitledMultiOption : std::uint8_t {
+  value1[[= mcp::title{"First Choice"}]],
+  value2[[= mcp::title{"Second Choice"}]],
+  value3[[= mcp::title{"Third Choice"}]],
+};
+
+struct[[= mcp::rename_all{mcp::camel_case}]] EnumForm {
+  [[
+    = mcp::description{"Select one option (legacy)"},
+    = mcp::keyword{"enumNames", R"(["Option One","Option Two","Option Three"])"}
+  ]] LegacyOption legacy_enum;
+  [[
+    = mcp::description{"Select multiple options with titles"},
+    = mcp::items{.min = 1, .max = 3}
+  ]] std::vector<TitledMultiOption>
+      titled_multi;
+  [[= mcp::description{
+      "Select one option with titles"}]] TitledSingleOption titled_single;
+  [[
+    = mcp::description{"Select multiple options"}, = mcp::items{.min = 1, .max = 3}
+  ]] std::vector<UntitledOption>
+      untitled_multi;
+  [[= mcp::description{"Select one option"}]] UntitledOption untitled_single;
+};
 
 [[= mcp::tool{
     "Tests elicitation with enum schema improvements per SEP-1330"}]] std::string
     test_elicitation_sep1330_enums(mcp::Elicitation ask) {
   mcp::Result<mcp::Answer<mcp::Json>> answer =
       ask.form("Please select options from the enum fields",
-               mcp::Json{.text = std::string{enum_form}});
+               mcp::Json{.text = mcp::detail::form_schema<EnumForm>()});
   if (!answer) {
     return "Elicitation not supported or error: " + answer.error().model_message;
   }

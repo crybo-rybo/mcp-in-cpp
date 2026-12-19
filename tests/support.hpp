@@ -84,8 +84,7 @@ inline constexpr std::string_view meta =
 inline constexpr std::string_view server_info =
     R"("_meta":{"io.modelcontextprotocol/serverInfo":{"name":"sample","version":"0.0.1"}})";
 
-inline constexpr std::string_view int32_schema =
-    R"({"maximum":2147483647,"minimum":-2147483648,"type":"integer"})";
+inline constexpr std::string_view int32_schema = R"({"type":"integer"})";
 
 // A server named `sample` with every tool of that namespace, which keeps its
 // log lines in `log`.

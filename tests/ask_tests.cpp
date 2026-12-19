@@ -143,8 +143,8 @@ TEST_CASE("a question without an answer ends the round with input_required") {
       result_member(first, "inputRequests") ==
       R"({"input-1":{"method":"elicitation/create","params":{"message":"Who is it for?",)"
       R"("mode":"form","requestedSchema":{"properties":{"name":{"description":)"
-      R"("Who the table is for","type":"string"},"seats":{"default":1,"maximum":2147483647,)"
-      R"("minimum":-2147483648,"type":"integer"}},"required":["name"],"type":"object"}}}})");
+      R"("Who the table is for","type":"string"},"seats":{"default":1,)"
+      R"("type":"integer"}},"required":["name"],"type":"object"}}}})");
   const std::string state = result_member(first, "requestState");
   REQUIRE(state.size() > 2);
 
@@ -403,4 +403,62 @@ TEST_CASE("an answer the state carries cannot be changed by a later round") {
   third_round += result_member(second, "requestState");
   CHECK(connection.handle(call("3", "two_steps", everything, third_round)) ==
         called("3", text_content("Ada likes red", false), R"("Ada likes red")"));
+}
+
+namespace titled_enum_form {
+
+enum class Meal : std::uint8_t {
+  veg[[= mcp::title{"Vegetarian"}]],
+  fish[[= mcp::title{"Seafood"}]],
+};
+
+enum class Topping : std::uint8_t {
+  chili[[= mcp::title{"Chili oil"}]],
+  herbs[[= mcp::title{"Fresh herbs"}]],
+};
+
+struct Order {
+  [[= mcp::description{"Main course"}]] Meal meal{Meal::veg};
+  [[= mcp::items{.min = 1, .max = 2}]] std::vector<Topping> toppings;
+};
+
+[[= mcp::tool{"Take an order"}]] mcp::Result<std::string> order(mcp::Elicitation ask) {
+  mcp::Result<mcp::Answer<Order>> chosen = ask.form<Order>("What would you like?");
+  if (!chosen) {
+    return std::unexpected(chosen.error());
+  }
+  if (chosen->action != mcp::Action::accept || !chosen->content.has_value()) {
+    return std::string{"cancelled"};
+  }
+  return std::string{chosen->content->meal == Meal::fish ? "fish" : "veg"} + ":" +
+         std::to_string(chosen->content->toppings.size());
+}
+
+} // namespace titled_enum_form
+
+TEST_CASE("a form with titled enums emits oneOf and items.anyOf schemas") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^titled_enum_form>();
+  mcp::Connection connection{server};
+
+  const std::optional<std::string> first =
+      connection.handle(call("1", "order", everything));
+  CHECK(result_member(first, "resultType") == R"("input_required")");
+  CHECK(
+      result_member(first, "inputRequests") ==
+      R"({"input-1":{"method":"elicitation/create","params":{"message":)"
+      R"("What would you like?","mode":"form","requestedSchema":{"properties":{)"
+      R"("meal":{"default":"veg","description":"Main course","oneOf":[)"
+      R"({"const":"veg","title":"Vegetarian"},{"const":"fish","title":"Seafood"}],)"
+      R"("type":"string"},"toppings":{"items":{"anyOf":[)"
+      R"({"const":"chili","title":"Chili oil"},{"const":"herbs","title":"Fresh herbs"}],)"
+      R"("type":"string"},"maxItems":2,"minItems":1,"type":"array"}},)"
+      R"("required":["toppings"],"type":"object"}}}})");
+
+  std::string retry{
+      R"("inputResponses":{"input-1":{"action":"accept","content":)"
+      R"({"meal":"fish","toppings":["chili","herbs"]}}},"requestState":)"};
+  retry += result_member(first, "requestState");
+  CHECK(connection.handle(call("2", "order", everything, retry)) ==
+        called("2", text_content("fish:2", false), R"("fish:2")"));
 }

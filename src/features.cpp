@@ -54,22 +54,58 @@ using scrydantic::JsonView;
   return value.has_value() ? value->string() : std::nullopt;
 }
 
-// A string member for display, which is empty when it is absent or not a
-// string, as a tool's title is.
-[[nodiscard]] std::string shown(const JsonView& object, const std::string_view key) {
-  return std::string{text_of(object, key).value_or("")};
-}
+struct[[
+  = scrydantic::rename_all{scrydantic::camel_case}, = scrydantic::ignore_unknown,
+  = scrydantic::skip_null, = scrydantic::default_on_error
+]] ResourceEntry {
+  std::string uri;
+  std::string name;
+  std::string title{};
+  std::string description{};
+  std::string mime_type{};
+  // A size that is not a count of bytes says nothing, and is passed over.
+  [[= scrydantic::range{.min = 0}]] std::optional<std::int64_t> size;
+  std::optional<Json> annotations;
+  std::optional<Json> icons;
+  [[= scrydantic::name{"_meta"}]] std::optional<Json> meta;
+};
 
-// A member that the client does not interpret, as the server wrote it, unless
-// it is absent or null.
-[[nodiscard]] std::optional<Json> kept(const JsonView& entry,
-                                       const std::string_view key) {
-  const std::optional<JsonView> value = entry.find(key);
-  if (is_null(value)) {
-    return std::nullopt;
-  }
-  return Json{.text = std::string{value->source()}};
-}
+struct[[
+  = scrydantic::rename_all{scrydantic::camel_case}, = scrydantic::ignore_unknown,
+  = scrydantic::skip_null, = scrydantic::default_on_error
+]] ResourceTemplateEntry {
+  std::string uri_template;
+  std::string name;
+  std::string title{};
+  std::string description{};
+  std::string mime_type{};
+  std::optional<Json> annotations;
+  std::optional<Json> icons;
+  [[= scrydantic::name{"_meta"}]] std::optional<Json> meta;
+};
+
+struct[[ = scrydantic::ignore_unknown, = scrydantic::default_on_error ]]
+    PromptArgumentEntry {
+  std::string name;
+  std::string title{};
+  std::string description{};
+  bool required{};
+};
+
+struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]] PromptEntry {
+  std::string name;
+  [[= scrydantic::default_on_error]] std::string title{};
+  [[= scrydantic::default_on_error]] std::string description{};
+  std::optional<std::vector<PromptArgumentEntry>> arguments;
+  std::optional<Json> icons;
+  [[= scrydantic::name{"_meta"}]] std::optional<Json> meta;
+};
+
+struct[[= scrydantic::ignore_unknown]] LogNotification {
+  LogLevel level;
+  [[= scrydantic::default_on_error]] std::string logger{};
+  Json data;
+};
 
 // Reads each entry of the array `key` of a list's result with `read`, which
 // takes the entry and its position. Every entry is an object.
@@ -108,28 +144,20 @@ Reply<void> read_resources(const JsonView& result, std::vector<Resource>& resour
   return each_entry(
       result, "resources", "resource",
       [&resources](const JsonView& entry, const std::size_t index) -> Reply<void> {
-        const std::optional<std::string_view> uri = text_of(entry, "uri");
-        const std::optional<std::string_view> name = text_of(entry, "name");
-        if (!uri.has_value() || !name.has_value()) {
+        scrydantic::Result<ResourceEntry> decoded =
+            scrydantic::decode<ResourceEntry>(entry);
+        if (!decoded) {
           return lacks("resource", index, "a uri and a name");
         }
-        Resource resource{.uri = std::string{*uri},
-                          .name = std::string{*name},
-                          .title = shown(entry, "title"),
-                          .description = shown(entry, "description"),
-                          .mime_type = shown(entry, "mimeType"),
-                          .size = std::nullopt,
-                          .annotations = kept(entry, "annotations"),
-                          .icons = kept(entry, "icons"),
-                          .meta = kept(entry, "_meta")};
-        // A size that is not a count of bytes says nothing, and is passed over.
-        if (const std::optional<JsonView> size = entry.find("size")) {
-          const std::optional<std::int64_t> bytes = size->integer();
-          if (bytes.has_value() && *bytes >= 0) {
-            resource.size = *bytes;
-          }
-        }
-        resources.push_back(std::move(resource));
+        resources.push_back({.uri = std::move(decoded->uri),
+                             .name = std::move(decoded->name),
+                             .title = std::move(decoded->title),
+                             .description = std::move(decoded->description),
+                             .mime_type = std::move(decoded->mime_type),
+                             .size = decoded->size,
+                             .annotations = std::move(decoded->annotations),
+                             .icons = std::move(decoded->icons),
+                             .meta = std::move(decoded->meta)});
         return {};
       });
 }
@@ -139,19 +167,19 @@ Reply<void> read_templates(const JsonView& result,
   return each_entry(
       result, "resourceTemplates", "resource template",
       [&templates](const JsonView& entry, const std::size_t index) -> Reply<void> {
-        const std::optional<std::string_view> uri = text_of(entry, "uriTemplate");
-        const std::optional<std::string_view> name = text_of(entry, "name");
-        if (!uri.has_value() || !name.has_value()) {
+        scrydantic::Result<ResourceTemplateEntry> decoded =
+            scrydantic::decode<ResourceTemplateEntry>(entry);
+        if (!decoded) {
           return lacks("resource template", index, "a uriTemplate and a name");
         }
-        templates.push_back({.uri_template = std::string{*uri},
-                             .name = std::string{*name},
-                             .title = shown(entry, "title"),
-                             .description = shown(entry, "description"),
-                             .mime_type = shown(entry, "mimeType"),
-                             .annotations = kept(entry, "annotations"),
-                             .icons = kept(entry, "icons"),
-                             .meta = kept(entry, "_meta")});
+        templates.push_back({.uri_template = std::move(decoded->uri_template),
+                             .name = std::move(decoded->name),
+                             .title = std::move(decoded->title),
+                             .description = std::move(decoded->description),
+                             .mime_type = std::move(decoded->mime_type),
+                             .annotations = std::move(decoded->annotations),
+                             .icons = std::move(decoded->icons),
+                             .meta = std::move(decoded->meta)});
         return {};
       });
 }
@@ -160,32 +188,26 @@ Reply<void> read_prompts(const JsonView& result, std::vector<Prompt>& prompts) {
   return each_entry(
       result, "prompts", "prompt",
       [&prompts](const JsonView& entry, const std::size_t index) -> Reply<void> {
-        const std::optional<std::string_view> name = text_of(entry, "name");
-        const std::optional<JsonView> arguments = entry.find("arguments");
-        if (!name.has_value() ||
-            (!is_null(arguments) && arguments->kind() != JsonKind::array)) {
-          return lacks("prompt", index, "a name, and arguments that are an array");
+        scrydantic::Result<PromptEntry> decoded =
+            scrydantic::decode<PromptEntry>(entry);
+        if (!decoded) {
+          return lacks("prompt", index,
+                       "a name, and arguments that are an array of named objects");
         }
-        Prompt prompt{.name = std::string{*name},
-                      .title = shown(entry, "title"),
-                      .description = shown(entry, "description"),
+        Prompt prompt{.name = std::move(decoded->name),
+                      .title = std::move(decoded->title),
+                      .description = std::move(decoded->description),
                       .arguments = {},
-                      .icons = kept(entry, "icons"),
-                      .meta = kept(entry, "_meta")};
-        for (std::size_t at = 0; !is_null(arguments) && at < arguments->size(); ++at) {
-          const JsonView argument = *arguments->at(at);
-          const std::optional<std::string_view> argument_name =
-              argument.kind() == JsonKind::object ? text_of(argument, "name")
-                                                  : std::nullopt;
-          if (!argument_name.has_value()) {
-            return lacks("prompt", index, "arguments that each have a name");
+                      .icons = std::move(decoded->icons),
+                      .meta = std::move(decoded->meta)};
+        if (decoded->arguments.has_value()) {
+          prompt.arguments.reserve(decoded->arguments->size());
+          for (PromptArgumentEntry& argument : *decoded->arguments) {
+            prompt.arguments.push_back({.name = std::move(argument.name),
+                                        .title = std::move(argument.title),
+                                        .description = std::move(argument.description),
+                                        .required = argument.required});
           }
-          const std::optional<JsonView> required = argument.find("required");
-          prompt.arguments.push_back(
-              {.name = std::string{*argument_name},
-               .title = shown(argument, "title"),
-               .description = shown(argument, "description"),
-               .required = required.has_value() && required->boolean() == true});
         }
         prompts.push_back(std::move(prompt));
         return {};
@@ -220,7 +242,9 @@ Reply<PromptResult> read_prompt(const JsonView& result) {
   if (!messages.has_value() || messages->kind() != JsonKind::array) {
     return malformed("the server's prompt has no messages array");
   }
-  PromptResult prompt{.description = shown(result, "description"), .messages = {}};
+  PromptResult prompt{.description =
+                          std::string{text_of(result, "description").value_or("")},
+                      .messages = {}};
   for (std::size_t index = 0; index < messages->size(); ++index) {
     const JsonView message = *messages->at(index);
     const std::optional<JsonView> role =
@@ -278,17 +302,14 @@ Reply<Completion> read_completion(const JsonView& result) {
 }
 
 std::optional<LogMessage> read_log(const JsonView& params) {
-  const std::optional<std::string_view> level =
-      params.kind() == JsonKind::object ? text_of(params, "level") : std::nullopt;
-  const std::optional<LogLevel> severity =
-      level.has_value() ? scrydantic::enumerator_named<LogLevel>(*level) : std::nullopt;
-  const std::optional<JsonView> data = params.find("data");
-  if (!severity.has_value() || !data.has_value()) {
+  scrydantic::Result<LogNotification> decoded =
+      scrydantic::decode<LogNotification>(params);
+  if (!decoded) {
     return std::nullopt;
   }
-  return LogMessage{.level = *severity,
-                    .logger = shown(params, "logger"),
-                    .data = Json{.text = std::string{data->source()}}};
+  return LogMessage{.level = decoded->level,
+                    .logger = std::move(decoded->logger),
+                    .data = std::move(decoded->data)};
 }
 
 } // namespace features

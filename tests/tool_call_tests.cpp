@@ -400,3 +400,49 @@ TEST_CASE("Server::add forwards DecodeOptions to tool argument decoding") {
             modern("2", "tools/call", R"("name":"step","arguments":{"n":"4"})")) ==
         called("2", text_content("5", false), "5"));
 }
+
+namespace v07_features {
+
+enum class Priority : std::uint8_t {
+  low[[= mcp::title{"Low priority"}]],
+  high[[= mcp::title{"High priority"}]],
+};
+
+struct Options {
+  [[= mcp::default_on_error]] std::int32_t retries{3};
+};
+
+[[= mcp::tool{"Schedule a job"}]] inline std::string
+    schedule(Priority priority, std::uint16_t count, Options options = {}) {
+  return std::string{priority == Priority::high ? "high" : "low"} + ":" +
+         std::to_string(count) + ":" + std::to_string(options.retries);
+}
+
+} // namespace v07_features
+
+TEST_CASE("scrydantic 0.7 annotations and schema behavior work under mcp::") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^v07_features>();
+  mcp::Connection connection{server};
+
+  REQUIRE(server.tools().size() == 1);
+  const std::string& schema = server.tools()[0].input_schema.text;
+  CHECK(schema.find(R"("oneOf":[{"const":"low","title":"Low priority"},)"
+                    R"({"const":"high","title":"High priority"}])") !=
+        std::string::npos);
+  CHECK(schema.find(R"("count":{"minimum":0,"type":"integer"})") != std::string::npos);
+
+  // default_on_error keeps the default when a member fails to decode.
+  CHECK(connection.handle(
+            modern("1", "tools/call",
+                   R"("name":"schedule","arguments":{"priority":"high","count":2,)"
+                   R"("options":{"retries":"bad"}})")) ==
+        called("1", text_content("high:2:3", false), R"("high:2:3")"));
+
+  // Machine-width integer limits are omitted from the schema, but decoding
+  // still enforces them and names the limit.
+  CHECK(connection.handle(modern(
+            "2", "tools/call",
+            R"("name":"schedule","arguments":{"priority":"low","count":70000})")) ==
+        called("2", text_content("$.count must be at most 65535", true)));
+}
