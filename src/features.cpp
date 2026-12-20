@@ -1,7 +1,6 @@
 #include "features.hpp"
 
 #include "jsonrpc.hpp"
-#include "text.hpp"
 
 #include <array>
 #include <cstddef>
@@ -519,7 +518,7 @@ resource_bytes(const std::vector<ResourceContents>& contents) {
     return mismatch("the resource holds text, not bytes");
   }
   std::optional<std::vector<std::byte>> bytes =
-      text::from_base64_whole(*contents.front().blob);
+      schemacpp::decode_base64(*contents.front().blob);
   if (!bytes.has_value()) {
     return mismatch("the resource's blob is not base64");
   }

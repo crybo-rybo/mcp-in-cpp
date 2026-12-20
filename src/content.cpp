@@ -1,5 +1,4 @@
 #include <cstddef>
-#include <cstdint>
 #include <mcp/content.hpp>
 #include <span>
 #include <string>
@@ -9,31 +8,7 @@
 namespace mcp {
 
 std::string base64(const std::span<const std::byte> bytes) {
-  constexpr std::string_view digits =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string text;
-  text.reserve((bytes.size() + 2) / 3 * 4);
-  std::size_t at = 0;
-  for (; at + 3 <= bytes.size(); at += 3) {
-    const auto group = (std::to_integer<std::uint32_t>(bytes[at]) << 16U) |
-                       (std::to_integer<std::uint32_t>(bytes[at + 1]) << 8U) |
-                       std::to_integer<std::uint32_t>(bytes[at + 2]);
-    text += digits[(group >> 18U) & 0x3FU];
-    text += digits[(group >> 12U) & 0x3FU];
-    text += digits[(group >> 6U) & 0x3FU];
-    text += digits[group & 0x3FU];
-  }
-  if (const std::size_t left = bytes.size() - at; left > 0) {
-    std::uint32_t group = std::to_integer<std::uint32_t>(bytes[at]) << 16U;
-    if (left == 2) {
-      group |= std::to_integer<std::uint32_t>(bytes[at + 1]) << 8U;
-    }
-    text += digits[(group >> 18U) & 0x3FU];
-    text += digits[(group >> 12U) & 0x3FU];
-    text += left == 2 ? digits[(group >> 6U) & 0x3FU] : '=';
-    text += '=';
-  }
-  return text;
+  return schemacpp::encode_base64(bytes);
 }
 
 std::string base64(const std::string_view bytes) {

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -97,33 +98,22 @@ unknown_completion(const Bound& bound, const Has has, const std::string_view kin
   return text;
 }
 
+// The bytes of unpadded base64url text, as base64url() writes them.
 [[nodiscard]] std::optional<std::string> from_base64url(const std::string_view text) {
-  std::string bytes;
-  std::uint32_t buffer = 0;
-  unsigned bits = 0;
-  for (const char c : text) {
-    std::uint32_t value = 0;
-    if (c >= 'A' && c <= 'Z') {
-      value = static_cast<std::uint32_t>(c - 'A');
-    } else if (c >= 'a' && c <= 'z') {
-      value = static_cast<std::uint32_t>(c - 'a' + 26);
-    } else if (c >= '0' && c <= '9') {
-      value = static_cast<std::uint32_t>(c - '0' + 52);
-    } else if (c == '-') {
-      value = 62;
-    } else if (c == '_') {
-      value = 63;
-    } else {
-      return std::nullopt;
-    }
-    buffer = (buffer << 6U) | value;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes += static_cast<char>((buffer >> bits) & 0xFFU);
-    }
+  if (text.find_first_of("+/=") != std::string_view::npos) {
+    return std::nullopt;
   }
-  return bytes;
+  std::string standard{text};
+  for (char& c : standard) {
+    c = c == '-' ? '+' : c == '_' ? '/' : c;
+  }
+  standard.append((4 - standard.size() % 4) % 4, '=');
+  const std::optional<std::vector<std::byte>> bytes =
+      schemacpp::decode_base64(standard);
+  if (!bytes.has_value()) {
+    return std::nullopt;
+  }
+  return std::string{reinterpret_cast<const char*>(bytes->data()), bytes->size()};
 }
 
 [[nodiscard]] std::string digest_text(const crypto::Digest& digest) {
