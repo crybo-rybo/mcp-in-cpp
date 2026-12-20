@@ -198,11 +198,6 @@ struct LegacyListToolsResult {
   Json tools;
 };
 
-struct TextContent {
-  std::string text;
-  std::string type;
-};
-
 // The result of `tools/call` in either era. A legacy result has no `_meta` and
 // no `resultType`.
 struct[[ = rename_all{camel_case}, = skip_null ]] CallToolResult {

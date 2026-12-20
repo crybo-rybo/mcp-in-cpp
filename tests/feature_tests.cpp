@@ -348,7 +348,13 @@ TEST_CASE("a URI template matches whole segments") {
         R"({"name":"a.md"})");
   // Text that decodes to bytes that are not UTF-8 matches nothing.
   CHECK(mcp::match_uri_template("file:///{name}.md", "file:///%FF.md") == std::nullopt);
+  // Overlong, truncated, a surrogate, and past U+10FFFF.
+  CHECK(mcp::match_uri_template("a://{x}", "a://%C0%AF") == std::nullopt);
+  CHECK(mcp::match_uri_template("a://{x}", "a://%E2%82") == std::nullopt);
+  CHECK(mcp::match_uri_template("a://{x}", "a://%ED%A0%80") == std::nullopt);
+  CHECK(mcp::match_uri_template("a://{x}", "a://%F4%90%80%80") == std::nullopt);
   CHECK(mcp::match_uri_template("a://{x}", "a://%C3%A9") == R"({"x":"é"})");
+  CHECK(mcp::match_uri_template("a://{x}", "a://%F0%9F%98%80") == R"({"x":"😀"})");
 }
 
 TEST_CASE("a session subscribes only to resources the server has") {
