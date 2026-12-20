@@ -36,16 +36,16 @@ if(
   )
 endif()
 
-# schemacpp 0.10: an installed one if find_package() finds it, and otherwise
-# its 0.10.0 release, fetched and built here and installed beside this library.
+# schemacpp 0.11: an installed one if find_package() finds it, and otherwise
+# its 0.11.0 release, fetched and built here and installed beside this library.
 # Set FETCHCONTENT_SOURCE_DIR_SCHEMACPP to build against a checkout instead.
 include(FetchContent)
 FetchContent_Declare(
   schemacpp
   GIT_REPOSITORY https://github.com/crybo-rybo/schemacpp.git
-  GIT_TAG v0.10.0
+  GIT_TAG v0.11.0
   GIT_SHALLOW TRUE
-  FIND_PACKAGE_ARGS 0.10
+  FIND_PACKAGE_ARGS 0.11
 )
 set(SCHEMACPP_INSTALL ${MCP_INSTALL})
 FetchContent_MakeAvailable(schemacpp)

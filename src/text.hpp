@@ -9,7 +9,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace mcp::text {
 
@@ -98,38 +97,6 @@ from_base64_until_pad(const std::string_view text) {
       bits -= 8;
       bytes += static_cast<char>((buffer >> static_cast<unsigned>(bits)) & 0xFFU);
     }
-  }
-  return bytes;
-}
-
-// The bytes of base64 text that must be digits throughout, but for any number
-// of `=` at its end. Nothing when another character is in it, or when its
-// last digit stands alone, which no base64 text can end with.
-[[nodiscard]] inline std::optional<std::vector<std::byte>>
-from_base64_whole(std::string_view text) {
-  while (!text.empty() && text.back() == '=') {
-    text.remove_suffix(1);
-  }
-  std::vector<std::byte> bytes;
-  bytes.reserve(text.size() * 3 / 4);
-  std::uint32_t group = 0;
-  int bits = 0;
-  for (const char c : text) {
-    const std::optional<std::uint32_t> digit = base64_digit(c);
-    if (!digit) {
-      return std::nullopt;
-    }
-    group = (group << 6U) | *digit;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes.push_back(
-          static_cast<std::byte>((group >> static_cast<unsigned>(bits)) & 0xFFU));
-    }
-  }
-  // Six bits left over cannot end base64 text.
-  if (bits >= 6) {
-    return std::nullopt;
   }
   return bytes;
 }

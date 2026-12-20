@@ -42,7 +42,7 @@ int main() {
 
 Schemas, strict decoding, validation, and function binding come from
 [schemacpp](https://github.com/crybo-rybo/schemacpp) — its
-[guide](https://github.com/crybo-rybo/schemacpp/blob/v0.10.0/docs/guide.md) covers
+[guide](https://github.com/crybo-rybo/schemacpp/blob/v0.11.0/docs/guide.md) covers
 supported types, constraints, validators, and the annotations re-exported under
 `mcp::`. [`examples/weather.cpp`](examples/weather.cpp) is a complete server
 running over stdio or HTTP.
@@ -199,7 +199,7 @@ server that handles requests on several threads calls the endpoint from each.
 - **GCC 16.2 or newer** (C++26 reflection)
 - **CMake 3.30 or newer**
 
-schemacpp 0.10.0 is fetched automatically at configure time unless an installed
+schemacpp 0.11.0 is fetched automatically at configure time unless an installed
 schemacpp 0.10 is found via `find_package`.
 
 ## Add it to your project

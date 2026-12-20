@@ -1707,8 +1707,8 @@ struct[[
   std::string name;
   std::string title{};
   std::string description{};
-  Json input_schema;
-  std::optional<Json> output_schema;
+  schemacpp::JsonObject input_schema;
+  std::optional<schemacpp::JsonObject> output_schema;
   std::optional<Json> annotations;
 };
 
@@ -1722,10 +1722,7 @@ struct[[
   }
   for (std::size_t index = 0; index < list->size(); ++index) {
     const JsonView entry = *list->at(index);
-    const schemacpp::Result<ToolEntry> decoded =
-        entry.kind() == JsonKind::object && is_object(entry.find("inputSchema"))
-            ? schemacpp::decode<ToolEntry>(entry)
-            : std::unexpected(schemacpp::Error{});
+    schemacpp::Result<ToolEntry> decoded = schemacpp::decode<ToolEntry>(entry);
     if (!decoded) {
       return std::unexpected(
           fault(Fault::protocol,
@@ -1735,8 +1732,11 @@ struct[[
     tools.push_back({.name = std::move(decoded->name),
                      .title = std::move(decoded->title),
                      .description = std::move(decoded->description),
-                     .input_schema = std::move(decoded->input_schema),
-                     .output_schema = std::move(decoded->output_schema),
+                     .input_schema = Json{std::move(decoded->input_schema.text)},
+                     .output_schema = decoded->output_schema.transform(
+                         [](schemacpp::JsonObject& schema) {
+                           return Json{std::move(schema.text)};
+                         }),
                      .annotations = std::move(decoded->annotations)});
   }
   return {};

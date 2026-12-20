@@ -2,16 +2,13 @@
 #include "text.hpp"
 
 #include <catch2/catch_test_macros.hpp>
-#include <cstddef>
 #include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 using mcp::text::base64_digit;
 using mcp::text::from_base64_until_pad;
-using mcp::text::from_base64_whole;
 using mcp::text::iequals;
 using mcp::text::is_tchar;
 using mcp::text::is_token;
@@ -19,22 +16,6 @@ using mcp::text::istarts_with;
 using mcp::text::lower;
 using mcp::text::one_line;
 using mcp::text::trim;
-
-namespace {
-
-// The bytes as text, or nothing when there are none.
-std::optional<std::string> spelled(const std::optional<std::vector<std::byte>>& bytes) {
-  if (!bytes.has_value()) {
-    return std::nullopt;
-  }
-  std::string text;
-  for (const std::byte byte : *bytes) {
-    text += static_cast<char>(byte);
-  }
-  return text;
-}
-
-} // namespace
 
 TEST_CASE("lower changes only the ASCII capitals") {
   CHECK(lower('A') == 'a');
@@ -137,29 +118,6 @@ TEST_CASE("from_base64_until_pad reads up to the first padding") {
   CHECK(from_base64_until_pad("Zm9v YmFy") == std::nullopt);
   CHECK(from_base64_until_pad("-_") == std::nullopt);
   CHECK(from_base64_until_pad("Zm9v\xC3\xA9") == std::nullopt);
-}
-
-TEST_CASE("from_base64_whole takes padding only at the end") {
-  CHECK(spelled(from_base64_whole("")) == "");
-  CHECK(spelled(from_base64_whole("Zm9vYmFy")) == "foobar");
-  CHECK(spelled(from_base64_whole("Zg==")) == "f");
-  CHECK(spelled(from_base64_whole("Zm8=")) == "fo");
-  CHECK(spelled(from_base64_whole("/w==")) == "\xFF");
-  // Padding may be left out, or be more than it needs.
-  CHECK(spelled(from_base64_whole("Zg")) == "f");
-  CHECK(spelled(from_base64_whole("Zg=====")) == "f");
-  CHECK(spelled(from_base64_whole("====")) == "");
-  // Bits past the last whole byte need not be zero.
-  CHECK(spelled(from_base64_whole("Zh==")) == "f");
-  // A lone last digit cannot end base64 text.
-  CHECK(from_base64_whole("Z") == std::nullopt);
-  CHECK(from_base64_whole("Z===") == std::nullopt);
-  CHECK(from_base64_whole("Zm9vY") == std::nullopt);
-  // Padding inside the text, or anything but a digit, is not base64.
-  CHECK(from_base64_whole("Zg==Zg==") == std::nullopt);
-  CHECK(from_base64_whole("Zm9v YmFy") == std::nullopt);
-  CHECK(from_base64_whole("-_") == std::nullopt);
-  CHECK(from_base64_whole("Zm9v\xC3\xA9") == std::nullopt);
 }
 
 TEST_CASE("one_line puts a message on one line and changes none of its values") {

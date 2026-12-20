@@ -30,6 +30,8 @@ using schemacpp::format;
 using schemacpp::ignore_unknown;
 using schemacpp::items;
 using schemacpp::Json;
+using schemacpp::JsonArray;
+using schemacpp::JsonObject;
 using schemacpp::kebab_case;
 using schemacpp::keyword;
 using schemacpp::keyword_string;

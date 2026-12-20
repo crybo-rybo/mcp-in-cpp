@@ -508,3 +508,59 @@ TEST_CASE("schemacpp 0.8 tool binding and dependentRequired schemas work under m
       [](const v08_features::MultiplyArgs&) { return 0; }));
   CHECK_FALSE(server.status().has_value());
 }
+
+namespace v011_features {
+
+[[= mcp::tool{"Upper-case the ASCII letters of a file"}]] inline std::vector<std::byte>
+    shout(std::vector<std::byte> data) {
+  for (std::byte& byte : data) {
+    if (byte >= std::byte{'a'} && byte <= std::byte{'z'}) {
+      byte = std::byte{static_cast<unsigned char>(std::to_integer<int>(byte) - 32)};
+    }
+  }
+  return data;
+}
+
+[[= mcp::tool{"Wrap an object in a list"}]] inline mcp::JsonArray
+    wrap(mcp::JsonObject item) {
+  return {.text = "[" + item.text + "]"};
+}
+
+} // namespace v011_features
+
+TEST_CASE("schemacpp 0.11 bytes and raw JSON kinds work under mcp::") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^v011_features>();
+  REQUIRE(server.tools().size() == 2);
+
+  const schemacpp::BoundTool<mcp::Context>& shout = server.tools()[0];
+  CHECK(shout.input_schema.text.find(
+            R"("data":{"contentEncoding":"base64","type":"string"})") !=
+        std::string::npos);
+  REQUIRE(shout.output_schema.has_value());
+  CHECK(shout.output_schema->text == R"({"contentEncoding":"base64","type":"string"})");
+
+  const schemacpp::BoundTool<mcp::Context>& wrap = server.tools()[1];
+  CHECK(wrap.input_schema.text.find(R"("item":{"type":"object"})") !=
+        std::string::npos);
+  REQUIRE(wrap.output_schema.has_value());
+  CHECK(wrap.output_schema->text == R"({"type":"array"})");
+
+  mcp::Connection connection{server};
+  // "Hi" in, "HI" out, as base64 both ways.
+  CHECK(connection.handle(modern("1", "tools/call",
+                                 R"("name":"shout","arguments":{"data":"SGk="})")) ==
+        called("1", text_content("SEk=", false), R"("SEk=")"));
+  CHECK(connection.handle(modern("2", "tools/call",
+                                 R"("name":"shout","arguments":{"data":"SGk"})")) ==
+        called("2", text_content("$.data must be valid base64", true)));
+  // The object is kept as the client wrote it.
+  CHECK(connection.handle(
+            modern("3", "tools/call",
+                   R"("name":"wrap","arguments":{"item":{"b": 1, "a": 2}})")) ==
+        called("3", text_content(R"([{\"b\": 1, \"a\": 2}])", false),
+               R"([{"b": 1, "a": 2}])"));
+  CHECK(connection.handle(
+            modern("4", "tools/call", R"("name":"wrap","arguments":{"item":[1]})")) ==
+        called("4", text_content("$.item must be an object", true)));
+}
