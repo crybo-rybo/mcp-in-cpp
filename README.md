@@ -1,223 +1,324 @@
 # mcp-in-cpp
 
-An MCP server and client library for C++26. Write plain functions for tools,
-resources, and prompts: static reflection turns parameters into input schemas,
-return types into output schemas, and annotations into model-facing
-descriptions. No macros, no code generation, and no hand-written JSON schemas.
+[![CI](https://github.com/crybo-rybo/mcp-in-cpp/actions/workflows/ci.yml/badge.svg)](https://github.com/crybo-rybo/mcp-in-cpp/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/crybo-rybo/mcp-in-cpp)](https://github.com/crybo-rybo/mcp-in-cpp/releases/latest)
+[![C++26](https://img.shields.io/badge/C%2B%2B-26-blue)](#getting-started)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+**Build [Model Context Protocol](https://modelcontextprotocol.io) servers in C++
+by writing ordinary functions.**
+
+mcp-in-cpp turns annotated C++ functions into the tools, resources and prompts
+that AI applications call. A function's parameters become its input schema, and
+its return type becomes its structured output. Arguments arrive already decoded
+and validated. You write no macros, no code generators and no JSON Schema.
 
 ```cpp
 #include <mcp/mcp.hpp>
 
-namespace weather {
-
-struct Forecast {
-  [[= mcp::description{"Degrees Celsius"}]] double temperature{};
-  bool rain{};
-};
-
-struct Alert {
-  std::string kind;
-  [[= mcp::description{"Hours from now"}]] std::int32_t in_hours{};
-};
-
-[[= mcp::tool{"Get the forecast for a city"},
-  = mcp::tool_info{.title = "Forecast", .read_only = true}]]
-Forecast forecast([[= mcp::description{"City name"}]] std::string city,
-                  [[= mcp::range{.min = 1, .max = 7}]] std::int32_t days = 1);
-
-[[= mcp::resource{.uri = "weather://{city}/alerts", .mime_type = "application/json"}]]
-std::vector<Alert> alerts(std::string city);
-
-[[= mcp::prompt{"Plan a trip around the weather"}]]
-std::string plan_trip(std::string city, std::int32_t days = 3);
-
-}  // namespace weather
+[[= mcp::tool{"Add two numbers"}]]
+int add(int a, int b) {
+  return a + b;
+}
 
 int main() {
-  mcp::Server server{"weather", "1.0.0"};
-  server.add<^^weather>();
+  mcp::Server server{"calculator", "1.0.0"};
+  server.add<^^add>();
   return mcp::serve_stdio(server);
 }
 ```
 
-Schemas, strict decoding, validation, and function binding come from
-[schemacpp](https://github.com/crybo-rybo/schemacpp) — its
-[guide](https://github.com/crybo-rybo/schemacpp/blob/v0.11.0/docs/guide.md) covers
-supported types, constraints, validators, and the annotations re-exported under
-`mcp::`. [`examples/weather.cpp`](examples/weather.cpp) is a complete server
-running over stdio or HTTP.
+That is a complete MCP server. Build it, and point any MCP host at the binary:
 
-## Stateful servers
-
-Member functions take the same annotations. Add a `std::shared_ptr` of the
-class, and its tools, resources, and prompts all reach that one object, which
-lives as long as the server:
-
-```cpp
-class Notes {
-public:
-  [[= mcp::tool{"Save a note"}]]
-  std::int32_t save(std::string text);
-
-  [[= mcp::resource{.uri = "notes://{id}"}]]
-  mcp::Result<std::string> note(std::int32_t id);
-
-  [[= mcp::prompt{"Summarize the notes"}]]
-  std::string summarize(std::int32_t limit = 10);
-
-private:
-  std::mutex mutex_;  // calls run side by side
-  std::vector<std::string> notes_;
-};
-
-server.add(std::make_shared<Notes>());
+```sh
+claude mcp add calculator -- ./calculator
 ```
 
-A class may have any mix of the three. A client that shares the header calls
-them by declaration too: `client->call<^^Notes::save>({.text = "hi"})`.
+## Why mcp-in-cpp
 
-## Client
+- **Your types are the schema.** Structs, enums, optionals, vectors, maps and
+  variants describe themselves, using C++26 static reflection.
+- **Bad input never reaches your code.** Ranges, lengths and patterns are
+  checked before a tool runs. A violation goes back to the model as an error it
+  can read and correct.
+- **Current with the spec.** One server speaks MCP 2026-07-28 and the
+  2025-11-25 and 2025-06-18 session revisions, and agrees on a revision with
+  each client. It passes every scored server scenario of the official
+  [conformance suite](https://github.com/modelcontextprotocol/conformance).
+- **The whole protocol.** Tools, resources and prompts, as well as completion,
+  progress, logging, cancellation, elicitation, sampling, roots and resource
+  subscriptions.
+- **No HTTP dependency.** stdio is built in. Streamable HTTP works with
+  [cpp-httplib](https://github.com/yhirose/cpp-httplib) through an optional
+  header, or with an HTTP server you already have.
+- **A typed client as well.** It calls any MCP server, or calls yours through
+  the same declarations, with compile-time checked arguments.
 
-`mcp::Client` connects to any MCP server over stdio, Streamable HTTP, or
-in-process loopback. Call tools dynamically with JSON (for LLM hosts) or
-directly via a shared declaration header with full C++ type safety:
+## Getting started
 
-```cpp
-#include <mcp/client.hpp>
-
-int main() {
-  // Launch a server subprocess over stdio.
-  mcp::Reply<mcp::Client> client =
-      mcp::launch({.command = "weather-server"}, {.name = "app", .version = "1.0.0"});
-  if (!client) {
-    return 1;  // client.error() explains why
-  }
-
-  // Dynamic JSON calls (for a model host).
-  auto tools = client->list_tools();
-  auto result = client->call_tool("forecast", R"({"city":"Oslo","days":3})");
-
-  // Typed calls via shared declarations (no server definitions needed in the client).
-  mcp::Reply<weather::Forecast> forecast =
-      client->call<^^weather::forecast>({.city = "Oslo", .days = 3});
-  // Leave the arguments out when none is required.
-  mcp::Reply<std::vector<std::string>> cities = client->call<^^weather::cities>();
-  mcp::Reply<std::vector<weather::Alert>> alerts =
-      client->read<^^weather::alerts>({.city = "Oslo"});
-  mcp::Reply<mcp::PromptResult> plan =
-      client->prompt<^^weather::plan_trip>({.city = "Oslo"});
-
-  // Hear each change of a resource until the handle is destroyed.
-  mcp::Reply<mcp::Subscription> watching = client->subscribe<^^weather::alerts>(
-      {.city = "Oslo"}, [](std::string_view uri) { /* read it again */ });
-}
-```
-
-Every call returns `mcp::Reply<T>` (`std::expected<T, mcp::ClientError>`) and
-never throws. Calls are thread-safe, support timeouts and `std::stop_token`
-cancellation, and follow list pagination automatically. A subscription works
-the same in both eras (`subscriptions/listen` or `resources/subscribe`): its
-handler runs on a thread of the client's and may call the client, and an
-optional second handler hears when the subscription ends on its own, so that
-the caller can subscribe again. See [`examples/client.cpp`](examples/client.cpp)
-for a standalone stdio CLI client.
-
-## Streamable HTTP
-
-The core library has no HTTP dependency. Plug into your own HTTP server or
-client via `mcp::HttpEndpoint` / `mcp::HttpResponse` and `mcp::HttpClient`, or
-use the optional header-only [cpp-httplib](https://github.com/yhirose/cpp-httplib)
-adapters:
-
-```cpp
-// Server
-#include <httplib.h>
-#include <mcp/httplib.hpp>
-
-mcp::HttpEndpoint endpoint{server};
-httplib::Server http;
-mcp::mount(http, "/mcp", endpoint);
-http.listen("127.0.0.1", 8000);
-```
-
-```cpp
-// Client
-#include <httplib.h>
-#include <mcp/httplib_client.hpp>
-
-mcp::HttplibClient http;
-auto client = mcp::connect("http://127.0.0.1:8000/mcp", http,
-                           {.name = "app", .version = "1.0.0"});
-```
-
-`https://` URLs require cpp-httplib built with TLS.
-
-## Features
-
-- **Dual protocol support** — Serves and auto-negotiates both MCP `2026-07-28`
-  (stateless) and `2025-11-25` / `2025-06-18` (session handshake). Passes all
-  scored server scenarios in the official
-  [MCP conformance suite](https://github.com/modelcontextprotocol/conformance)
-  and all client scenarios except OAuth.
-- **Tools, resources, and prompts** — Register namespaces, single functions, or
-  stateful toolboxes (`std::shared_ptr<T>`) whose member tools, resources, and
-  prompts share one object. Tools return typed values (text +
-  structured content) or raw `mcp::Content` blocks; refuse calls with
-  `mcp::fail("...")`. `mcp::tool_info` gives a tool a display title and the
-  hints (read-only, destructive, idempotent, open-world) a host reads to decide
-  whether to ask before a call; `Server::annotate` does the same at run time.
-  Resources support fixed URIs, `{var}` / `{+path}` URI templates, and update
-  subscriptions in both eras (`subscriptions/listen` or `resources/subscribe`),
-  which `Server::resource_updated` notifies and `Client::subscribe` hears.
-- **Completion** — `[[= mcp::completes{city_names}]]` on a prompt or
-  resource-template parameter names a function (or a toolbox member,
-  `&Library::genres`) that suggests values as a person types, given the other
-  arguments already chosen. Scoped-enum parameters suggest their enumerators by
-  default; `Server::completes` sets a provider at run time.
-- **Context & client interaction** — Take `mcp::Progress`, `mcp::Logger`,
-  `std::stop_token`, `mcp::Elicitation` (typed forms or raw JSON Schema),
-  `mcp::Sampling`, or `mcp::Roots` in any parameter position. They are injected
-  by the server, omitted from input schemas, and work identically across both
-  protocol eras.
-- **Transports** — `mcp::serve_stdio` (concurrent worker pool), `mcp::launch`
-  (POSIX subprocess lifecycle), `mcp::connect(in, out)`, `mcp::HttpEndpoint` and
-  `mcp::connect(url, http)` (JSON + SSE streaming, a session's GET stream,
-  resuming with `Last-Event-ID`, Host/Origin validation, bearer auth hook),
-  in-process `mcp::connect(server)` for testing, plus `mcp::Connection` and
-  `mcp::Channel` for custom transports.
-
-Tools run concurrently, so they must be safe to call side by side:
-`mcp::serve_stdio` runs up to eight requests at once
-(`StdioOptions::concurrency`; set it to 1 to run them in order), and an HTTP
-server that handles requests on several threads calls the endpoint from each.
-
-**Not yet implemented:** OAuth authorization flows, URL elicitation, and
-`mcp::launch` on Windows.
-
-## Requirements
-
-- **GCC 16.2 or newer** (C++26 reflection)
-- **CMake 3.30 or newer**
-
-schemacpp 0.11.0 is fetched automatically at configure time unless an installed
-schemacpp 0.11 is found via `find_package`.
-
-## Add it to your project
-
-With `FetchContent`:
+You need **GCC 16.2 or newer**, the only compiler with C++26 reflection, and
+**CMake 3.30 or newer**. Add the library with `FetchContent`:
 
 ```cmake
 include(FetchContent)
+
 FetchContent_Declare(
   mcp-in-cpp
   GIT_REPOSITORY https://github.com/crybo-rybo/mcp-in-cpp.git
   GIT_TAG v0.4.0
 )
 FetchContent_MakeAvailable(mcp-in-cpp)
-target_link_libraries(my_app PRIVATE mcp::mcp)
+
+target_link_libraries(my_server PRIVATE mcp::mcp)
 ```
 
-Or install it and use `find_package`:
+Linking `mcp::mcp` turns on C++26 and `-freflection` for your target.
+[`examples/weather.cpp`](examples/weather.cpp) is a complete server with tools,
+resources, prompts, completion and elicitation, over stdio or HTTP.
+
+## Tools
+
+A tool is a function with an `mcp::tool` annotation. Describe and constrain
+its parameters where you declare them:
+
+```cpp
+enum class Sky { clear, cloudy, rain };
+
+struct Forecast {
+  [[= mcp::description{"Degrees Celsius"}]]
+  double temperature;
+
+  Sky sky;
+};
+
+[[= mcp::tool{"Get the forecast for a city"}]]
+mcp::Result<Forecast> forecast(
+    [[= mcp::description{"City name"}]] std::string city,
+    [[= mcp::range{.min = 1, .max = 7}]] int days = 1) {
+  if (city.empty()) {
+    return mcp::fail("city must not be empty");
+  }
+  return Forecast{.temperature = 21.5, .sky = Sky::clear};
+}
+```
+
+The model sees this input schema, generated at compile time:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "city": { "type": "string", "description": "City name" },
+    "days": { "type": "integer", "minimum": 1, "maximum": 7 }
+  },
+  "required": ["city"],
+  "additionalProperties": false
+}
+```
+
+The result is sent both as text and as structured content that matches the
+`Forecast` output schema. `mcp::fail` refuses a call with a message for the
+model. A tool can also return `mcp::Content` (text, images, audio, or links to
+resources), or nothing at all.
+
+Register a single function with `server.add<^^forecast>()`, or every annotated
+function in a namespace with `server.add<^^weather>()`.
+
+### Tell the host what a tool does
+
+Hosts use a title and hints to decide whether to ask the user before they run
+a tool:
+
+```cpp
+[[= mcp::tool{"Delete a saved forecast"},
+  = mcp::tool_info{.title = "Delete forecast", .destructive = true}]]
+void forget(std::string city);
+```
+
+## Resources
+
+A resource is data that the application can read. A fixed URI serves one
+value. A URI template serves a family of values, with each `{variable}` filled
+from the parameter of the same name:
+
+```cpp
+[[= mcp::resource{.uri = "weather://about"}]]
+std::string about();
+
+[[= mcp::resource{.uri = "weather://{city}/alerts"}]]
+std::vector<Alert> alerts(std::string city);
+```
+
+A `std::string` is sent as text, `std::vector<std::byte>` as binary, and
+anything else as JSON. When a resource changes, call
+`server.resource_updated("weather://Oslo/alerts")`, and every client that
+subscribed reads it again.
+
+## Prompts
+
+A prompt is a template that the user picks, such as a slash command. Its
+parameters are the prompt's arguments:
+
+```cpp
+[[= mcp::prompt{"Plan a trip around the weather"}]]
+std::string plan_trip(std::string city, int days = 3) {
+  return "Plan " + std::to_string(days) + " days in " + city + ".";
+}
+```
+
+### Complete arguments as the user types
+
+Name a function that suggests values for a prompt argument or a URI template
+variable:
+
+```cpp
+std::vector<std::string> city_names(std::string_view typed);
+
+[[= mcp::prompt{"Plan a trip around the weather"}]]
+std::string plan_trip([[= mcp::completes{city_names}]] std::string city,
+                      int days = 3);
+```
+
+A scoped enum parameter suggests its own values without a provider.
+
+## Stateful servers
+
+Annotate member functions in the same way, then add a shared instance. The
+class's tools, resources and prompts all work on that one object:
+
+```cpp
+class Notes {
+public:
+  [[= mcp::tool{"Save a note"}]]
+  int save(std::string text);
+
+  [[= mcp::resource{.uri = "notes://{id}"}]]
+  mcp::Result<std::string> note(int id);
+
+private:
+  std::mutex mutex_;
+  std::vector<std::string> notes_;
+};
+
+server.add(std::make_shared<Notes>());
+```
+
+Calls run concurrently, so guard shared state as you would in any server.
+
+## Talk to the client while a tool runs
+
+Ask for any of these by adding a parameter of its type, in any position. The
+server supplies them, and they never appear in the input schema.
+
+| Parameter | What it does |
+| --- | --- |
+| `mcp::Progress` | Reports progress to the client |
+| `mcp::Logger` | Sends log messages to the client |
+| `std::stop_token` | Stops when the client cancels the call |
+| `mcp::Elicitation` | Asks the user a question through a typed form |
+| `mcp::Sampling` | Asks the client's model to generate a reply |
+| `mcp::Roots` | Lists the directories the client has shared |
+
+```cpp
+[[= mcp::tool{"Download the archive for a city"}]]
+std::string download(std::string city, mcp::Progress progress, mcp::Logger log) {
+  log.info("downloading " + city);
+  for (int step = 1; step <= 3; ++step) {
+    progress.report(step, 3);
+  }
+  return "archive of " + city + " is ready";
+}
+```
+
+Elicitation takes a struct, and the user's answer comes back as that type:
+
+```cpp
+struct Confirm {
+  bool confirm;
+};
+
+[[= mcp::tool{"Make a city the home city"}]]
+mcp::Result<std::string> set_home(std::string city, mcp::Elicitation ask) {
+  auto answer = ask.form<Confirm>("Make " + city + " the home city?");
+  if (!answer) {
+    return std::unexpected(answer.error());
+  }
+  if (answer->action != mcp::Action::accept || !answer->content->confirm) {
+    return std::string{"nothing changed"};
+  }
+  return "home is now " + city;
+}
+```
+
+## Serve over HTTP
+
+`mcp::serve_stdio` is all that a server launched by a host needs. To serve
+remote clients over Streamable HTTP, mount the server's endpoint on a
+cpp-httplib server:
+
+```cpp
+#include <httplib.h>
+#include <mcp/httplib.hpp>
+
+mcp::HttpEndpoint endpoint{server};
+
+httplib::Server http;
+mcp::mount(http, "/mcp", endpoint);
+http.listen("127.0.0.1", 8000);
+```
+
+It streams responses with server-sent events and checks `Host` and `Origin`
+headers. To use an HTTP server you
+already run, pass its requests to `mcp::HttpEndpoint` yourself.
+
+## Call servers from C++
+
+`mcp::Client` connects to any MCP server, over stdio, over HTTP, or in the same
+process for tests. Every call returns `mcp::Reply<T>`, a `std::expected`, so
+nothing throws:
+
+```cpp
+#include <mcp/client.hpp>
+
+mcp::Reply<mcp::Client> client = mcp::launch(
+    {.command = "./weather"},
+    {.name = "my-app", .version = "1.0.0"});
+if (!client) {
+  return 1;
+}
+
+mcp::Reply<std::vector<mcp::Tool>> tools = client->list_tools();
+mcp::Reply<mcp::ToolResult> result =
+    client->call_tool("forecast", R"({"city":"Oslo"})");
+```
+
+If the client shares the server's header, it can call tools by declaration.
+The arguments are checked at compile time, and the result comes back typed:
+
+```cpp
+mcp::Reply<weather::Forecast> forecast =
+    client->call<^^weather::forecast>({.city = "Oslo", .days = 3});
+
+mcp::Reply<mcp::Subscription> watching = client->subscribe<^^weather::alerts>(
+    {.city = "Oslo"},
+    [](std::string_view uri) { /* read it again */ });
+```
+
+## Protocol support
+
+| | |
+| --- | --- |
+| **Revisions** | 2026-07-28 (stateless), 2025-11-25 and 2025-06-18 (session) |
+| **Server** | tools, resources and templates, prompts, completion, subscriptions, progress, logging, cancellation, elicitation (form), sampling, roots |
+| **Client** | all of the above, from the other side, plus pagination, timeouts and resuming dropped HTTP streams |
+| **Transports** | stdio, Streamable HTTP (with server-sent events), in-process |
+
+Not yet supported: OAuth, URL-mode elicitation, and launching a server
+process on Windows.
+
+## Installing
+
+To use an installed copy, build it and use `find_package`:
 
 ```sh
 cmake --workflow --preset release
@@ -225,30 +326,34 @@ cmake --install build/release --prefix /opt/mcp
 ```
 
 ```cmake
-find_package(mcp-in-cpp 0.4 REQUIRED)  # with /opt/mcp in CMAKE_PREFIX_PATH
-target_link_libraries(my_app PRIVATE mcp::mcp)
+find_package(mcp-in-cpp 0.4 REQUIRED)
+target_link_libraries(my_server PRIVATE mcp::mcp)
 ```
 
-Linking `mcp::mcp` enables C++26 and `-freflection`. Main headers:
-- `<mcp/mcp.hpp>` — server, stdio, and HTTP endpoint
-- `<mcp/client.hpp>` — client, loopback, and stdio transports
-- `<mcp/http_client.hpp>` — Streamable HTTP client interface
-- `<mcp/httplib.hpp>`, `<mcp/httplib_client.hpp>` — optional cpp-httplib adapters
+| Header | Gives you |
+| --- | --- |
+| `<mcp/mcp.hpp>` | The server, stdio, and the HTTP endpoint |
+| `<mcp/client.hpp>` | The client, and its stdio and in-process connections |
+| `<mcp/httplib.hpp>` | Serving over cpp-httplib |
+| `<mcp/httplib_client.hpp>` | Connecting over cpp-httplib |
 
-This library is pre-1.0; minor releases may change the API.
+Types, constraints and annotations come from
+[schemacpp](https://github.com/crybo-rybo/schemacpp), and are available under
+`mcp::`. Its [guide](https://github.com/crybo-rybo/schemacpp/blob/v0.11.0/docs/guide.md)
+lists every type and annotation that you can use in a tool. It is fetched
+automatically unless `find_package` finds an installed schemacpp 0.11.
 
-## Build and test
+mcp-in-cpp is pre-1.0, so a minor release may change the API. The
+[release notes](https://github.com/crybo-rybo/mcp-in-cpp/releases) say what
+changed.
+
+## Developing mcp-in-cpp
 
 ```sh
-cmake --workflow --preset dev    # configure, build, and run unit tests
-scripts/ci.sh                    # format check, release + asan + tsan, interop, install, conformance
-scripts/ci.sh release            # format check + release preset only
-scripts/format.sh --fix          # format all C++ sources
+cmake --workflow --preset dev   # build and run the unit tests
+scripts/ci.sh                   # everything CI runs, including conformance
+scripts/format.sh --fix         # format the sources
 ```
-
-Presets: `dev`, `release`, `asan`, `tsan`. Set `CXX` if `g++` is not GCC 16.2.
-The scripts install pinned `clang-format` and Python `mcp` SDK tools into
-`build/tools` on first run; `scripts/conformance.sh` requires Node 22+.
 
 ## License
 
