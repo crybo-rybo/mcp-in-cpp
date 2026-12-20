@@ -1339,8 +1339,8 @@ std::string Connection::call_tool(const Request& request, const Notify& notify) 
   // A text block that is not UTF-8 is the tool's own fault, and a failure.
   bool written = true;
   const auto say = [&reply, &written](const std::string_view text) {
-    std::optional<std::string> blocks = encoded(
-        std::vector<wire::TextContent>{{.text = std::string{text}, .type = "text"}});
+    std::optional<std::string> blocks =
+        encoded(Content{TextContent{.text = std::string{text}}});
     written = blocks.has_value();
     reply.content = Json{.text = blocks.has_value() ? std::move(*blocks) : "[]"};
   };

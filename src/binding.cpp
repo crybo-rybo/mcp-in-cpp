@@ -54,53 +54,6 @@ namespace {
   return text;
 }
 
-} // namespace
-
-namespace {
-
-// Whether text is UTF-8, as a JSON string must be.
-[[nodiscard]] bool is_utf8(const std::string_view text) noexcept {
-  std::size_t at = 0;
-  while (at < text.size()) {
-    const auto lead = static_cast<unsigned char>(text[at]);
-    std::size_t length = 0;
-    std::uint32_t point = 0;
-    if (lead < 0x80) {
-      ++at;
-      continue;
-    }
-    if ((lead & 0xE0U) == 0xC0) {
-      length = 2;
-      point = lead & 0x1FU;
-    } else if ((lead & 0xF0U) == 0xE0) {
-      length = 3;
-      point = lead & 0x0FU;
-    } else if ((lead & 0xF8U) == 0xF0) {
-      length = 4;
-      point = lead & 0x07U;
-    } else {
-      return false;
-    }
-    if (at + length > text.size()) {
-      return false;
-    }
-    for (std::size_t next = 1; next < length; ++next) {
-      const auto byte = static_cast<unsigned char>(text[at + next]);
-      if ((byte & 0xC0U) != 0x80) {
-        return false;
-      }
-      point = (point << 6U) | (byte & 0x3FU);
-    }
-    constexpr std::uint32_t least[] = {0, 0, 0x80, 0x800, 0x10000};
-    if (point < least[length] || point > 0x10FFFF ||
-        (point >= 0xD800 && point <= 0xDFFF)) {
-      return false;
-    }
-    at += length;
-  }
-  return true;
-}
-
 using Variables = std::vector<std::pair<std::string_view, std::string>>;
 
 // Matches the rest of a template, from `pattern`, against the rest of a URI,
@@ -130,7 +83,7 @@ using Variables = std::vector<std::pair<std::string_view, std::string>>;
     std::optional<std::string> decoded =
         reserved ? std::optional<std::string>{std::string{value}}
                  : percent_decoded(value);
-    if (!decoded.has_value() || !is_utf8(*decoded)) {
+    if (!decoded.has_value() || !schemacpp::is_valid_utf8(*decoded)) {
       continue;
     }
     variables.emplace_back(name, std::move(*decoded));
