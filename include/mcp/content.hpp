@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <span>
 #include <string>
 #include <string_view>
@@ -17,14 +17,14 @@
 namespace mcp {
 
 /// Text for the model.
-struct[[ = scrydantic::tag{"text"}, = scrydantic::ignore_unknown ]] TextContent {
+struct[[ = schemacpp::tag{"text"}, = schemacpp::ignore_unknown ]] TextContent {
   std::string text;
 };
 
 /// An image, as base64 of its bytes. image() makes one from the bytes.
 struct[[
-  = scrydantic::tag{"image"}, = scrydantic::rename_all{scrydantic::camel_case},
-  = scrydantic::ignore_unknown
+  = schemacpp::tag{"image"}, = schemacpp::rename_all{schemacpp::camel_case},
+  = schemacpp::ignore_unknown
 ]] ImageContent {
   /// The image's bytes in base64.
   std::string data;
@@ -34,8 +34,8 @@ struct[[
 
 /// A sound, as base64 of its bytes. audio() makes one from the bytes.
 struct[[
-  = scrydantic::tag{"audio"}, = scrydantic::rename_all{scrydantic::camel_case},
-  = scrydantic::ignore_unknown
+  = schemacpp::tag{"audio"}, = schemacpp::rename_all{schemacpp::camel_case},
+  = schemacpp::ignore_unknown
 ]] AudioContent {
   /// The sound's bytes in base64.
   std::string data;
@@ -46,8 +46,8 @@ struct[[
 /// What a resource holds: text, or bytes in base64 as `blob`. Exactly one of
 /// the two is set.
 struct[[
-  = scrydantic::rename_all{scrydantic::camel_case}, = scrydantic::skip_null,
-  = scrydantic::ignore_unknown
+  = schemacpp::rename_all{schemacpp::camel_case}, = schemacpp::skip_null,
+  = schemacpp::ignore_unknown
 ]] ResourceContents {
   /// The resource's URI.
   std::string uri;
@@ -60,15 +60,14 @@ struct[[
 };
 
 /// A resource whose contents come with the result.
-struct[[ = scrydantic::tag{"resource"}, = scrydantic::ignore_unknown ]]
-    EmbeddedResource {
+struct[[ = schemacpp::tag{"resource"}, = schemacpp::ignore_unknown ]] EmbeddedResource {
   ResourceContents resource;
 };
 
 /// A resource that the client can read for itself.
 struct[[
-  = scrydantic::tag{"resource_link"}, = scrydantic::rename_all{scrydantic::camel_case},
-  = scrydantic::skip_null, = scrydantic::ignore_unknown
+  = schemacpp::tag{"resource_link"}, = schemacpp::rename_all{schemacpp::camel_case},
+  = schemacpp::skip_null, = schemacpp::ignore_unknown
 ]] ResourceLink {
   std::string uri;
   std::string name;

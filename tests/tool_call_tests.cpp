@@ -330,7 +330,7 @@ struct[[= mcp::description{"Port range to scan"}]] Span {
 
 } // namespace v05_features
 
-TEST_CASE("scrydantic 0.5 annotations and helpers work under mcp::") {
+TEST_CASE("schemacpp 0.5 annotations and helpers work under mcp::") {
   mcp::Server server{"sample", "0.0.1"};
   server.add<^^v05_features>();
   mcp::Connection connection{server};
@@ -420,7 +420,7 @@ struct Options {
 
 } // namespace v07_features
 
-TEST_CASE("scrydantic 0.7 annotations and schema behavior work under mcp::") {
+TEST_CASE("schemacpp 0.7 annotations and schema behavior work under mcp::") {
   mcp::Server server{"sample", "0.0.1"};
   server.add<^^v07_features>();
   mcp::Connection connection{server};
@@ -462,11 +462,10 @@ struct MultiplyArgs {
 
 } // namespace v08_features
 
-TEST_CASE(
-    "scrydantic 0.8 tool binding and dependentRequired schemas work under mcp::") {
+TEST_CASE("schemacpp 0.8 tool binding and dependentRequired schemas work under mcp::") {
   mcp::Server server{"sample", "0.0.1"};
   server.add<^^v08_features>();
-  server.add(scrydantic::make_tool<v08_features::MultiplyArgs, mcp::Context>(
+  server.add(schemacpp::make_tool<v08_features::MultiplyArgs, mcp::Context>(
       "multiply", "Multiply two integers",
       [](const mcp::Context&, const v08_features::MultiplyArgs& args) {
         return args.left * args.right;
@@ -479,7 +478,7 @@ TEST_CASE(
   CHECK(format_schema.find(R"("dependentRequired":{"with_date":["zone"]})") !=
         std::string::npos);
 
-  const scrydantic::BoundTool<mcp::Context>& multiply = server.tools()[1];
+  const schemacpp::BoundTool<mcp::Context>& multiply = server.tools()[1];
   CHECK(multiply.name == "multiply");
   CHECK(multiply.input_schema.text ==
         R"({"additionalProperties":false,"properties":{"left":{"type":"integer"},)"
@@ -504,7 +503,7 @@ TEST_CASE(
         called("3", text_content("42", false), "42"));
 
   // Combining a second tool with the same name fails server.status().
-  server.add(scrydantic::make_tool<v08_features::MultiplyArgs, mcp::Context>(
+  server.add(schemacpp::make_tool<v08_features::MultiplyArgs, mcp::Context>(
       "multiply", "Duplicate multiply",
       [](const v08_features::MultiplyArgs&) { return 0; }));
   CHECK_FALSE(server.status().has_value());

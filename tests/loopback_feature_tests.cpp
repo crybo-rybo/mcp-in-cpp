@@ -12,7 +12,7 @@
 #include <meta>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -585,9 +585,9 @@ TEST_CASE("a resource and a prompt may ask the person, in each era") {
     mcp::ClientOptions with = options(era);
     with.elicitation = [&asked](const mcp::FormRequest& form) {
       asked.push_back(form.message);
-      return mcp::Answer<scrydantic::Json>{.action = mcp::Action::accept,
-                                           .content =
-                                               scrydantic::Json{R"({"name":"Ada"})"}};
+      return mcp::Answer<schemacpp::Json>{.action = mcp::Action::accept,
+                                          .content =
+                                              schemacpp::Json{R"({"name":"Ada"})"}};
     };
     mcp::Reply<mcp::Client> client = mcp::connect(server, with);
     REQUIRE(client.has_value());

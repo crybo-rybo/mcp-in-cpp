@@ -4,7 +4,7 @@
 #include <mcp/context.hpp>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -14,21 +14,21 @@ namespace mcp {
 
 namespace {
 
-struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]] SampledMessage {
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] SampledMessage {
   Role role{Role::assistant};
-  scrydantic::Json content;
+  schemacpp::Json content;
   std::string model;
-  [[= scrydantic::name{"stopReason"}]] std::optional<std::string> stop_reason;
+  [[= schemacpp::name{"stopReason"}]] std::optional<std::string> stop_reason;
 };
 
-struct[[= scrydantic::ignore_unknown]] RootList {
+struct[[= schemacpp::ignore_unknown]] RootList {
   std::vector<Root> roots;
 };
 
 // Marks the request invalid when a client's answer is not a response of the
 // kind asked, under 2026-07-28, where the answer came with the request.
 void reject_answer(const Context& context, const std::string_view what,
-                   const scrydantic::Error& error) {
+                   const schemacpp::Error& error) {
   if (detail::Inquiry* const inquiry = context.inquiry;
       inquiry != nullptr && inquiry->modern) {
     const std::scoped_lock lock{inquiry->mutex};
@@ -56,12 +56,12 @@ bool can_ask(const Context& context, const Need need) noexcept {
   return false;
 }
 
-Result<scrydantic::Json> ask(const Context& context, const Need need,
-                             const std::string_view key, const std::string_view method,
-                             std::string params) {
+Result<schemacpp::Json> ask(const Context& context, const Need need,
+                            const std::string_view key, const std::string_view method,
+                            std::string params) {
   Inquiry* const inquiry = context.inquiry;
   if (inquiry == nullptr) {
-    return scrydantic::fail("this call cannot ask the client anything");
+    return schemacpp::fail("this call cannot ask the client anything");
   }
   if (need == Need::elicitation && inquiry->form_mode && params.starts_with('{')) {
     params.insert(1, R"("mode":"form",)");
@@ -75,70 +75,70 @@ Result<scrydantic::Json> ask(const Context& context, const Need need,
     constexpr std::string_view required[] = {R"({"elicitation":{"form":{}}})",
                                              R"({"sampling":{}})", R"({"roots":{}})"};
     inquiry->missing = std::string{required[static_cast<std::size_t>(need)]};
-    return scrydantic::fail("the client did not declare the " +
-                            std::string{scrydantic::enumerator_name(need)} +
-                            " capability");
+    return schemacpp::fail("the client did not declare the " +
+                           std::string{schemacpp::enumerator_name(need)} +
+                           " capability");
   }
   if (inquiry->modern) {
     if (const auto found = inquiry->answers.find(name);
         found != inquiry->answers.end()) {
       if (!found->second.starts_with('{')) {
         inquiry->invalid = "inputResponses[\"" + name + "\"] must be an object";
-        return scrydantic::fail(*inquiry->invalid);
+        return schemacpp::fail(*inquiry->invalid);
       }
-      return scrydantic::Json{.text = found->second};
+      return schemacpp::Json{.text = found->second};
     }
     std::string request{R"({"method":)"};
-    request += scrydantic::escape_json_string(method);
+    request += schemacpp::escape_json_string(method);
     request += R"(,"params":)";
     request += params;
     request += '}';
     inquiry->unanswered.emplace_back(std::move(name), std::move(request));
     // The function returns this, and the server answers the round with
     // input_required; the text is never sent.
-    scrydantic::Error pending;
+    schemacpp::Error pending;
     pending.message = "the client has still to answer";
     return std::unexpected(std::move(pending));
   }
   lock.unlock();
   if (!inquiry->round_trip) {
-    return scrydantic::fail("this call cannot ask the client anything");
+    return schemacpp::fail("this call cannot ask the client anything");
   }
   Result<std::string> answer = inquiry->round_trip(method, params);
   if (!answer) {
     return std::unexpected(std::move(answer).error());
   }
-  return scrydantic::Json{.text = std::move(*answer)};
+  return schemacpp::Json{.text = std::move(*answer)};
 }
 
 } // namespace detail
 
-Result<Answer<scrydantic::Json>>
+Result<Answer<schemacpp::Json>>
 Elicitation::form(const std::string_view message,
-                  const scrydantic::Json& requested_schema,
+                  const schemacpp::Json& requested_schema,
                   const std::string_view key) const {
   if (context_ == nullptr) {
-    return scrydantic::fail("no client to ask");
+    return schemacpp::fail("no client to ask");
   }
   std::string params{R"({"message":)"};
-  params += scrydantic::escape_json_string(message);
+  params += schemacpp::escape_json_string(message);
   params += R"(,"requestedSchema":)";
   params += requested_schema.text;
   params += '}';
-  Result<scrydantic::Json> answer =
+  Result<schemacpp::Json> answer =
       detail::ask(*context_, detail::Need::elicitation, key, "elicitation/create",
                   std::move(params));
   if (!answer) {
     return std::unexpected(std::move(answer).error());
   }
-  Result<detail::ElicitReply> reply = scrydantic::decode<detail::ElicitReply>(*answer);
+  Result<detail::ElicitReply> reply = schemacpp::decode<detail::ElicitReply>(*answer);
   if (!reply) {
     reject_answer(*context_, "the answer to a form", reply.error());
     return std::unexpected(std::move(reply).error());
   }
-  Answer<scrydantic::Json> result{.action = reply->action, .content = std::nullopt};
+  Answer<schemacpp::Json> result{.action = reply->action, .content = std::nullopt};
   if (reply->action == Action::accept) {
-    result.content = reply->content.value_or(scrydantic::Json{.text = "{}"});
+    result.content = reply->content.value_or(schemacpp::Json{.text = "{}"});
   }
   return result;
 }
@@ -146,27 +146,27 @@ Elicitation::form(const std::string_view message,
 Result<SamplingResult> Sampling::create(const SamplingRequest& request,
                                         const std::string_view key) const {
   if (context_ == nullptr) {
-    return scrydantic::fail("no client to ask");
+    return schemacpp::fail("no client to ask");
   }
-  Result<scrydantic::Json> params = scrydantic::encode(request);
+  Result<schemacpp::Json> params = schemacpp::encode(request);
   if (!params) {
     return std::unexpected(std::move(params).error());
   }
-  Result<scrydantic::Json> answer =
+  Result<schemacpp::Json> answer =
       detail::ask(*context_, detail::Need::sampling, key, "sampling/createMessage",
                   std::move(params->text));
   if (!answer) {
     return std::unexpected(std::move(answer).error());
   }
-  Result<SampledMessage> message = scrydantic::decode<SampledMessage>(*answer);
+  Result<SampledMessage> message = schemacpp::decode<SampledMessage>(*answer);
   if (!message) {
     reject_answer(*context_, "the model's message", message.error());
     return std::unexpected(std::move(message).error());
   }
   // The content is one block, or since 2025-11-25 a list of them.
   Result<Content> content = message->content.text.starts_with('[')
-                                ? scrydantic::decode<Content>(message->content)
-                                : scrydantic::decode<ContentBlock>(message->content)
+                                ? schemacpp::decode<Content>(message->content)
+                                : schemacpp::decode<ContentBlock>(message->content)
                                       .transform([](ContentBlock block) {
                                         return Content{std::move(block)};
                                       });
@@ -181,14 +181,14 @@ Result<SamplingResult> Sampling::create(const SamplingRequest& request,
 
 Result<std::vector<Root>> Roots::list(const std::string_view key) const {
   if (context_ == nullptr) {
-    return scrydantic::fail("no client to ask");
+    return schemacpp::fail("no client to ask");
   }
-  Result<scrydantic::Json> answer =
+  Result<schemacpp::Json> answer =
       detail::ask(*context_, detail::Need::roots, key, "roots/list", "{}");
   if (!answer) {
     return std::unexpected(std::move(answer).error());
   }
-  Result<RootList> list = scrydantic::decode<RootList>(*answer);
+  Result<RootList> list = schemacpp::decode<RootList>(*answer);
   if (!list) {
     reject_answer(*context_, "the list of roots", list.error());
     return std::unexpected(std::move(list).error());

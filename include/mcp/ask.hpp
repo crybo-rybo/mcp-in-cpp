@@ -52,7 +52,7 @@
 #include <mcp/content.hpp>
 #include <mcp/context.hpp>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -68,9 +68,9 @@ enum class Need : std::uint8_t { elicitation, sampling, roots };
 
 // Asks the client one question of the call that `context` serves, and returns
 // its answer as JSON text: the result of the client's request.
-[[nodiscard]] Result<scrydantic::Json> ask(const Context& context, Need need,
-                                           std::string_view key,
-                                           std::string_view method, std::string params);
+[[nodiscard]] Result<schemacpp::Json> ask(const Context& context, Need need,
+                                          std::string_view key, std::string_view method,
+                                          std::string params);
 
 // Whether the client of the call that `context` serves can be asked this.
 [[nodiscard]] bool can_ask(const Context& context, Need need) noexcept;
@@ -79,18 +79,18 @@ enum class Need : std::uint8_t { elicitation, sampling, roots };
 template <typename Form> std::string form_schema() {
   std::string properties;
   std::string required;
-  for (const scrydantic::FieldDescriptor& field : scrydantic::fields_v<Form>) {
+  for (const schemacpp::FieldDescriptor& field : schemacpp::fields_v<Form>) {
     if (!properties.empty()) {
       properties += ',';
     }
-    properties += scrydantic::escape_json_string(field.key);
+    properties += schemacpp::escape_json_string(field.key);
     properties += ':';
     properties += field.schema;
     if (field.required) {
       if (!required.empty()) {
         required += ',';
       }
-      required += scrydantic::escape_json_string(field.key);
+      required += schemacpp::escape_json_string(field.key);
     }
   }
   return R"({"properties":{)" + properties + R"(},"required":[)" + required +
@@ -112,9 +112,9 @@ enum class Action : std::uint8_t {
 namespace detail {
 
 // The result of elicitation/create, before its content is read as the form.
-struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]] ElicitReply {
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] ElicitReply {
   Action action{};
-  std::optional<scrydantic::Json> content;
+  std::optional<schemacpp::Json> content;
 };
 
 } // namespace detail
@@ -151,16 +151,16 @@ public:
   template <typename Form>
   [[nodiscard]] Result<Answer<Form>> form(const std::string_view message,
                                           const std::string_view key = {}) const {
-    Result<Answer<scrydantic::Json>> answer =
-        form(message, scrydantic::Json{.text = detail::form_schema<Form>()}, key);
+    Result<Answer<schemacpp::Json>> answer =
+        form(message, schemacpp::Json{.text = detail::form_schema<Form>()}, key);
     if (!answer) {
       return std::unexpected(std::move(answer).error());
     }
     Answer<Form> result{.action = answer->action, .content = std::nullopt};
     if (answer->content.has_value()) {
-      Result<Form> content = scrydantic::decode<Form>(
-          *answer->content, scrydantic::DecodeOptions{.coerce_scalars = true,
-                                                      .coerce_structures = false});
+      Result<Form> content = schemacpp::decode<Form>(
+          *answer->content,
+          schemacpp::DecodeOptions{.coerce_scalars = true, .coerce_structures = false});
       if (!content) {
         return std::unexpected(std::move(content).error());
       }
@@ -173,8 +173,8 @@ public:
   /// form that no type describes, such as one built while the server runs. The
   /// schema must be the flat object of primitive fields that elicitation
   /// allows; the answer's content is the JSON the client sent.
-  [[nodiscard]] Result<Answer<scrydantic::Json>>
-  form(std::string_view message, const scrydantic::Json& requested_schema,
+  [[nodiscard]] Result<Answer<schemacpp::Json>>
+  form(std::string_view message, const schemacpp::Json& requested_schema,
        std::string_view key = {}) const;
 
 private:
@@ -182,7 +182,7 @@ private:
 };
 
 /// A request to the client's model.
-struct[[ = scrydantic::rename_all{scrydantic::camel_case}, = scrydantic::skip_null ]]
+struct[[ = schemacpp::rename_all{schemacpp::camel_case}, = schemacpp::skip_null ]]
     SamplingRequest {
   /// The conversation so far.
   std::vector<PromptMessage> messages;
@@ -229,7 +229,7 @@ private:
 };
 
 /// A directory or file that the client lets the server work in.
-struct[[ = scrydantic::skip_null, = scrydantic::ignore_unknown ]] Root {
+struct[[ = schemacpp::skip_null, = schemacpp::ignore_unknown ]] Root {
   /// A `file://` URI.
   std::string uri;
   std::optional<std::string> name{};
@@ -260,21 +260,21 @@ private:
 } // namespace mcp
 
 /// Lets a function take an mcp::Elicitation parameter in any position.
-template <> struct scrydantic::supplier<mcp::Elicitation, mcp::Context> {
+template <> struct schemacpp::supplier<mcp::Elicitation, mcp::Context> {
   static mcp::Elicitation supply(const mcp::Context& context) noexcept {
     return mcp::Elicitation{context};
   }
 };
 
 /// Lets a function take an mcp::Sampling parameter in any position.
-template <> struct scrydantic::supplier<mcp::Sampling, mcp::Context> {
+template <> struct schemacpp::supplier<mcp::Sampling, mcp::Context> {
   static mcp::Sampling supply(const mcp::Context& context) noexcept {
     return mcp::Sampling{context};
   }
 };
 
 /// Lets a function take an mcp::Roots parameter in any position.
-template <> struct scrydantic::supplier<mcp::Roots, mcp::Context> {
+template <> struct schemacpp::supplier<mcp::Roots, mcp::Context> {
   static mcp::Roots supply(const mcp::Context& context) noexcept {
     return mcp::Roots{context};
   }

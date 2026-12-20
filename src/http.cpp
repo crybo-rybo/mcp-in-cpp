@@ -14,7 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -30,8 +30,8 @@ namespace {
 using jsonrpc::error_code;
 using jsonrpc::error_message;
 using jsonrpc::join;
-using scrydantic::JsonKind;
-using scrydantic::JsonView;
+using schemacpp::JsonKind;
+using schemacpp::JsonView;
 using text::iequals;
 using text::istarts_with;
 using text::trim;
@@ -480,7 +480,7 @@ void HttpEndpoint::handle(const HttpRequest& request, HttpResponse& out,
     return;
   }
 
-  const scrydantic::Result<JsonView> document = JsonView::parse(request.body);
+  const schemacpp::Result<JsonView> document = JsonView::parse(request.body);
   if (!document) {
     send_json(out, 400,
               error_message({}, parse_error,

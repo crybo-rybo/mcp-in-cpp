@@ -3,7 +3,7 @@
 /// that gives a tool a title and hints, each on a free function or on a member
 /// function of a class whose shared object a server adds as a toolbox; and
 /// mcp::completes, on a parameter of a resource or a prompt. A tool is marked
-/// with mcp::tool, which is Scrydantic's own.
+/// with mcp::tool, which is schemacpp's own.
 #pragma once
 
 #include <concepts>

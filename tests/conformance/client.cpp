@@ -12,7 +12,7 @@
 #include <mcp/http_client.hpp>
 #include <mcp/httplib_client.hpp>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,8 +20,8 @@
 
 namespace {
 
-using scrydantic::JsonKind;
-using scrydantic::JsonView;
+using schemacpp::JsonKind;
+using schemacpp::JsonView;
 
 [[nodiscard]] std::string environment(const char* const name) {
   const char* const value = std::getenv(name);
@@ -52,7 +52,7 @@ bool check(const std::string_view step, const mcp::Reply<T>& reply) {
 bool call(mcp::Client& client, const std::string_view name,
           const std::string_view arguments = "{}") {
   return check("tools/call " + std::string{name},
-               client.call_tool(name, scrydantic::Json{std::string{arguments}}));
+               client.call_tool(name, schemacpp::Json{std::string{arguments}}));
 }
 
 const mcp::Tool* find(const std::vector<mcp::Tool>& tools,
@@ -68,7 +68,7 @@ const mcp::Tool* find(const std::vector<mcp::Tool>& tools,
 // The tool calls a scenario's context lists: each one's name and arguments.
 std::vector<std::pair<std::string, std::string>> context_calls() {
   std::vector<std::pair<std::string, std::string>> calls;
-  const scrydantic::Result<JsonView> context =
+  const schemacpp::Result<JsonView> context =
       JsonView::parse(environment("MCP_CONFORMANCE_CONTEXT"));
   if (!context || context->kind() != JsonKind::object) {
     return calls;
@@ -178,11 +178,11 @@ int main(const int argc, const char* const argv[]) {
       static_cast<void>(opened->call_tool("test_mrtr_unrelated"));
     }
     // Accepting with nothing filled in sends the form's defaults.
-    return mcp::Answer<scrydantic::Json>{
+    return mcp::Answer<schemacpp::Json>{
         .action = mcp::Action::accept,
-        .content = scrydantic::Json{scenario == "sep-2322-client-request-state"
-                                        ? R"({"confirmed":true})"
-                                        : "{}"}};
+        .content = schemacpp::Json{scenario == "sep-2322-client-request-state"
+                                       ? R"({"confirmed":true})"
+                                       : "{}"}};
   };
   options.sampling =
       [](const mcp::SamplingRequest&) -> mcp::Result<mcp::SamplingResult> {

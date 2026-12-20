@@ -21,7 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -39,8 +39,8 @@ using jsonrpc::join;
 using jsonrpc::notification_message;
 using jsonrpc::result_message;
 
-using scrydantic::JsonKind;
-using scrydantic::JsonView;
+using schemacpp::JsonKind;
+using schemacpp::JsonView;
 
 constexpr std::string_view protocol_version_key =
     "io.modelcontextprotocol/protocolVersion";
@@ -163,7 +163,7 @@ seal_state(const std::string_view key,
       payload += ',';
     }
     first = false;
-    payload += scrydantic::escape_json_string(name);
+    payload += schemacpp::escape_json_string(name);
     payload += ':';
     payload += answer;
   }
@@ -195,7 +195,7 @@ open_state(const std::string_view key, const std::string_view state,
   if (!crypto::equal(given, crypto::hmac_sha256(key, *payload))) {
     return std::nullopt;
   }
-  const scrydantic::Result<JsonView> document = JsonView::parse(*payload);
+  const schemacpp::Result<JsonView> document = JsonView::parse(*payload);
   if (!document) {
     return std::nullopt;
   }
@@ -288,7 +288,7 @@ constexpr std::string_view tool_failed = "the tool failed";
 // string that is not UTF-8, which only a server's or a tool's own text can be.
 template <typename Value>
 [[nodiscard]] std::optional<std::string> encoded(const Value& value) {
-  scrydantic::Result<Json> json = scrydantic::encode_verbatim(value);
+  schemacpp::Result<Json> json = schemacpp::encode_verbatim(value);
   if (!json) {
     return std::nullopt;
   }
@@ -306,7 +306,7 @@ template <typename Value>
 }
 
 [[nodiscard]] bool describes_an_object(const Json& schema) {
-  const scrydantic::Result<JsonView> view = JsonView::parse(schema);
+  const schemacpp::Result<JsonView> view = JsonView::parse(schema);
   if (!view || view->kind() != JsonKind::object) {
     return false;
   }
@@ -336,7 +336,7 @@ legacy_version_named(const std::string_view version) noexcept {
 // its JSON.
 [[nodiscard]] std::string content_text(const Json& result) {
   if (result.text.starts_with('"')) {
-    const scrydantic::Result<JsonView> view = JsonView::parse(result);
+    const schemacpp::Result<JsonView> view = JsonView::parse(result);
     if (view) {
       if (const std::optional<std::string_view> text = view->string()) {
         return std::string{*text};
@@ -406,7 +406,7 @@ void Logger::log(const LogLevel level, const std::string_view message) const {
   if (!wants(level)) {
     return;
   }
-  const std::string data = scrydantic::escape_json_string(message);
+  const std::string data = schemacpp::escape_json_string(message);
   log(level, Json{.text = data});
 }
 
@@ -560,7 +560,7 @@ void Connection::resource_updated(const std::string_view uri,
     if (push_ && subscriptions_.contains(std::string{uri})) {
       push_(notification_message(
           "notifications/resources/updated",
-          join({R"({"uri":)", scrydantic::escape_json_string(uri), "}"})));
+          join({R"({"uri":)", schemacpp::escape_json_string(uri), "}"})));
     }
   }
 
@@ -598,7 +598,7 @@ void Connection::resource_updated(const std::string_view uri,
 
 void Server::fail(std::string message) {
   if (!problem_.has_value()) {
-    problem_ = scrydantic::Error{};
+    problem_ = schemacpp::Error{};
     problem_->message = std::move(message);
   }
 }
@@ -626,13 +626,13 @@ Server& Server::log(Log sink) {
   return *this;
 }
 
-Server& Server::add(scrydantic::BoundTool<Context> tool) {
-  std::vector<scrydantic::BoundTool<Context>> tools;
+Server& Server::add(schemacpp::BoundTool<Context> tool) {
+  std::vector<schemacpp::BoundTool<Context>> tools;
   tools.push_back(std::move(tool));
   return add_bound(std::move(tools), {});
 }
 
-Server& Server::add(std::vector<scrydantic::BoundTool<Context>> tools) {
+Server& Server::add(std::vector<schemacpp::BoundTool<Context>> tools) {
   return add_bound(std::move(tools), {});
 }
 
@@ -640,11 +640,10 @@ Server& Server::annotate(const std::string_view tool, ToolInfo info) {
   if (problem_.has_value()) {
     return *this;
   }
-  const std::span<const scrydantic::BoundTool<Context>> all = tools_.tools();
-  const auto found =
-      std::ranges::find(all, tool, &scrydantic::BoundTool<Context>::name);
+  const std::span<const schemacpp::BoundTool<Context>> all = tools_.tools();
+  const auto found = std::ranges::find(all, tool, &schemacpp::BoundTool<Context>::name);
   if (found == all.end()) {
-    problem_ = scrydantic::Error{};
+    problem_ = schemacpp::Error{};
     problem_->message = join({"annotate() names no tool \"", tool, "\""});
     return *this;
   }
@@ -653,13 +652,13 @@ Server& Server::annotate(const std::string_view tool, ToolInfo info) {
   return *this;
 }
 
-Server& Server::add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
+Server& Server::add_bound(std::vector<schemacpp::BoundTool<Context>> tools,
                           const std::span<const detail::tool_facts> facts) {
   if (problem_.has_value()) {
     return *this;
   }
   if (!facts.empty() && facts.size() != tools.size()) {
-    problem_ = scrydantic::Error{};
+    problem_ = schemacpp::Error{};
     problem_->message = "the tools bound and the tools found differ";
     return *this;
   }
@@ -677,8 +676,8 @@ Server& Server::add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
                      .idempotent = found.info.idempotent.value(),
                      .open_world = found.info.open_world.value()});
   }
-  scrydantic::Result<scrydantic::ToolSet<Context>> set =
-      scrydantic::ToolSet<Context>::make(tools_.release(), std::move(tools));
+  schemacpp::Result<schemacpp::ToolSet<Context>> set =
+      schemacpp::ToolSet<Context>::make(tools_.release(), std::move(tools));
   if (!set) {
     problem_ = set.error();
     write_tool_lists();
@@ -697,7 +696,7 @@ Server& Server::complete_with(const PromptReference& prompt,
   }
   const auto found = std::ranges::find(prompts_, prompt.name, &BoundPrompt::name);
   if (found == prompts_.end() || !has_argument(*found, argument)) {
-    problem_ = scrydantic::Error{};
+    problem_ = schemacpp::Error{};
     problem_->message =
         found == prompts_.end()
             ? join({"completes() names no prompt \"", prompt.name, "\""})
@@ -718,7 +717,7 @@ Server& Server::complete_with(const ResourceTemplateReference& resource,
   const auto found = std::ranges::find(resources_, resource.uri, &BoundResource::uri);
   const bool is_template = found != resources_.end() && found->is_template;
   if (!is_template || !has_variable(*found, variable)) {
-    problem_ = scrydantic::Error{};
+    problem_ = schemacpp::Error{};
     problem_->message =
         !is_template
             ? join({"completes() names no resource template \"", resource.uri, "\""})
@@ -739,7 +738,7 @@ Server& Server::add(std::vector<BoundResource> resources) {
       return other.uri == resource.uri;
     });
     if (taken || !resource.read) {
-      problem_ = scrydantic::Error{};
+      problem_ = schemacpp::Error{};
       problem_->message =
           taken ? join({"two resources have the URI \"", resource.uri, "\""})
                 : join({"resource \"", resource.uri, "\" has no handler"});
@@ -748,7 +747,7 @@ Server& Server::add(std::vector<BoundResource> resources) {
     if (std::string unknown = unknown_completion(resource, has_variable, "resource",
                                                  resource.uri, "variable");
         !unknown.empty()) {
-      problem_ = scrydantic::Error{};
+      problem_ = schemacpp::Error{};
       problem_->message = std::move(unknown);
       return *this;
     }
@@ -766,7 +765,7 @@ Server& Server::add(std::vector<BoundPrompt> prompts) {
     const bool taken =
         std::ranges::find(prompts_, prompt.name, &BoundPrompt::name) != prompts_.end();
     if (taken || !prompt.get) {
-      problem_ = scrydantic::Error{};
+      problem_ = schemacpp::Error{};
       problem_->message = taken ? join({"two prompts are named \"", prompt.name, "\""})
                                 : join({"prompt \"", prompt.name, "\" has no handler"});
       return *this;
@@ -774,7 +773,7 @@ Server& Server::add(std::vector<BoundPrompt> prompts) {
     if (std::string unknown =
             unknown_completion(prompt, has_argument, "prompt", prompt.name, "argument");
         !unknown.empty()) {
-      problem_ = scrydantic::Error{};
+      problem_ = schemacpp::Error{};
       problem_->message = std::move(unknown);
       return *this;
     }
@@ -805,8 +804,8 @@ void Server::write_resource_lists() {
       fixed.push_back(std::move(entry));
     }
   }
-  scrydantic::Result<Json> fixed_text = scrydantic::encode_verbatim(fixed);
-  scrydantic::Result<Json> template_text = scrydantic::encode_verbatim(templates);
+  schemacpp::Result<Json> fixed_text = schemacpp::encode_verbatim(fixed);
+  schemacpp::Result<Json> template_text = schemacpp::encode_verbatim(templates);
   if (!fixed_text || !template_text) {
     problem_ = fixed_text ? template_text.error() : fixed_text.error();
     return;
@@ -838,7 +837,7 @@ void Server::write_prompt_list() {
     }
     list.push_back(std::move(entry));
   }
-  scrydantic::Result<Json> text = scrydantic::encode_verbatim(list);
+  schemacpp::Result<Json> text = schemacpp::encode_verbatim(list);
   if (!text) {
     problem_ = text.error();
     return;
@@ -890,10 +889,10 @@ void Server::write_tool_lists() {
   std::vector<wire::Tool> modern;
   std::vector<wire::Tool> legacy;
   legacy_structured_.clear();
-  const std::span<const scrydantic::BoundTool<Context>> tools = tools_.tools();
+  const std::span<const schemacpp::BoundTool<Context>> tools = tools_.tools();
   const ToolInfo none{};
   for (std::size_t position = 0; position < tools.size(); ++position) {
-    const scrydantic::BoundTool<Context>& tool = tools[position];
+    const schemacpp::BoundTool<Context>& tool = tools[position];
     const ToolInfo& info = position < info_.size() ? info_[position] : none;
     std::optional<wire::ToolAnnotations> annotations;
     if (info.read_only.has_value() || info.destructive.has_value() ||
@@ -920,8 +919,8 @@ void Server::write_tool_lists() {
       legacy.back().output_schema.reset();
     }
   }
-  scrydantic::Result<Json> modern_text = scrydantic::encode_verbatim(modern);
-  scrydantic::Result<Json> legacy_text = scrydantic::encode_verbatim(legacy);
+  schemacpp::Result<Json> modern_text = schemacpp::encode_verbatim(modern);
+  schemacpp::Result<Json> legacy_text = schemacpp::encode_verbatim(legacy);
   if (!modern_text || !legacy_text) {
     // A name, a description, or a schema written by hand is not valid.
     if (!problem_.has_value()) {
@@ -979,7 +978,7 @@ struct Connection::Request {
 std::optional<std::string> Connection::handle(const std::string_view message,
                                               const Notify& notify,
                                               std::stop_token stop) {
-  const scrydantic::Result<JsonView> document = JsonView::parse(message);
+  const schemacpp::Result<JsonView> document = JsonView::parse(message);
   if (!document) {
     return error_message({}, wire::parse_error,
                          join({"Parse error: ", document.error().message}));
@@ -1089,7 +1088,7 @@ std::optional<std::string> Connection::dispatch(Request& request,
     request.modern = true;
     if (const std::optional<JsonView> level = meta->find(log_level_key)) {
       const std::optional<LogLevel> parsed =
-          level->string().and_then(scrydantic::enumerator_named<LogLevel>);
+          level->string().and_then(schemacpp::enumerator_named<LogLevel>);
       if (!parsed.has_value()) {
         return request.error(wire::invalid_params,
                              join({"Invalid params: _meta[\"", log_level_key,
@@ -1184,7 +1183,7 @@ std::string Connection::set_log_level(const Request& request) {
   const std::optional<JsonView> level = request.param("level");
   const std::optional<LogLevel> parsed =
       level.has_value()
-          ? level->string().and_then(scrydantic::enumerator_named<LogLevel>)
+          ? level->string().and_then(schemacpp::enumerator_named<LogLevel>)
           : std::nullopt;
   if (!parsed.has_value()) {
     return request.error(
@@ -1306,7 +1305,7 @@ std::string Connection::call_tool(const Request& request, const Notify& notify) 
   if (!name.has_value()) {
     return request.error(wire::invalid_params, "Invalid params: name must be a string");
   }
-  const scrydantic::BoundTool<Context>* const tool = server_->tools_.find(*name);
+  const schemacpp::BoundTool<Context>* const tool = server_->tools_.find(*name);
   if (tool == nullptr) {
     return request.error(wire::invalid_params, join({"Unknown tool: ", *name}));
   }
@@ -1351,7 +1350,7 @@ std::string Connection::call_tool(const Request& request, const Notify& notify) 
     reply.is_error = true;
   };
 
-  scrydantic::Result<Json> result;
+  schemacpp::Result<Json> result;
   bool threw = true;
   try {
     result = tool->invoke(context, *arguments);
@@ -1512,12 +1511,12 @@ Connection::inquiry_outcome(const Request& request, Call& call,
       result += ',';
     }
     first = false;
-    result += scrydantic::escape_json_string(name);
+    result += schemacpp::escape_json_string(name);
     result += ':';
     result += question;
   }
   result += R"(},"requestState":)";
-  result += scrydantic::escape_json_string(
+  result += schemacpp::escape_json_string(
       seal_state(server_->state_key_, inquiry.answers,
                  state_binding(request.method, target, arguments)));
   result += R"(,"resultType":"input_required"})";
@@ -1529,7 +1528,7 @@ Result<std::string> Connection::ask_client(const std::string_view method,
                                            const Notify& notify,
                                            const std::stop_token& stop) const {
   if (!notify || gone_.stop_requested()) {
-    return scrydantic::fail("the client cannot be reached from this call");
+    return schemacpp::fail("the client cannot be reached from this call");
   }
   const std::string id =
       std::to_string(next_request_id_.fetch_add(1, std::memory_order_relaxed) + 1);
@@ -1539,7 +1538,7 @@ Result<std::string> Connection::ask_client(const std::string_view method,
     waiting_.insert_or_assign(id, waiting);
   }
   notify(join({R"({"id":)", id, R"(,"jsonrpc":"2.0","method":)",
-               scrydantic::escape_json_string(method), R"(,"params":)", params, "}"}));
+               schemacpp::escape_json_string(method), R"(,"params":)", params, "}"}));
   std::optional<std::string> response;
   {
     // The call waits until the answer comes, the call is cancelled, or the
@@ -1558,11 +1557,11 @@ Result<std::string> Connection::ask_client(const std::string_view method,
     waiting_.erase(id);
   }
   if (!response.has_value()) {
-    return scrydantic::fail("the call was cancelled");
+    return schemacpp::fail("the call was cancelled");
   }
-  const scrydantic::Result<JsonView> document = JsonView::parse(*response);
+  const schemacpp::Result<JsonView> document = JsonView::parse(*response);
   if (!document) {
-    return scrydantic::fail("the client's answer is not JSON");
+    return schemacpp::fail("the client's answer is not JSON");
   }
   if (const std::optional<JsonView> result = document->find("result")) {
     return result->to_json().text;
@@ -1570,7 +1569,7 @@ Result<std::string> Connection::ask_client(const std::string_view method,
   const std::optional<JsonView> error = document->find("error");
   const std::optional<JsonView> text =
       error.has_value() ? error->find("message") : std::nullopt;
-  return scrydantic::fail(
+  return schemacpp::fail(
       join({"the client answered with an error: ",
             text.has_value() ? text->string().value_or("") : std::string_view{}}));
 }
@@ -1655,7 +1654,7 @@ std::string Connection::read_resource(const Request& request,
     return not_found("Resource not found");
   }
 
-  const scrydantic::Result<JsonView> parsed = JsonView::parse(variables);
+  const schemacpp::Result<JsonView> parsed = JsonView::parse(variables);
   if (!parsed) {
     return request.internal_error();
   }
@@ -1665,7 +1664,7 @@ std::string Connection::read_resource(const Request& request,
     return std::move(*refused);
   }
   const Context context = context_of(request, call, notify);
-  scrydantic::Result<std::vector<ResourceContents>> contents;
+  schemacpp::Result<std::vector<ResourceContents>> contents;
   try {
     contents = found->read(context, *uri, *parsed);
   } catch (const std::exception& thrown) {
@@ -1753,7 +1752,7 @@ std::string Connection::get_prompt(const Request& request, const Notify& notify)
     return std::move(*refused);
   }
   const Context context = context_of(request, call, notify);
-  scrydantic::Result<std::vector<PromptMessage>> messages;
+  schemacpp::Result<std::vector<PromptMessage>> messages;
   try {
     messages = found->get(context, *arguments);
   } catch (const std::exception& thrown) {
@@ -1887,7 +1886,7 @@ std::string Connection::complete(const Request& request, const Notify& notify) c
   if (provider != providers->end() && provider->second) {
     Call call{};
     const Context call_context = context_of(request, call, notify);
-    scrydantic::Result<Completion> provided;
+    schemacpp::Result<Completion> provided;
     try {
       provided = provider->second(call_context, asked);
     } catch (const std::exception& thrown) {

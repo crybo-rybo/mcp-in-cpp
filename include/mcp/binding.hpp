@@ -15,7 +15,7 @@
 #include <memory>
 #include <meta>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <span>
 #include <string>
 #include <string_view>
@@ -92,7 +92,7 @@ struct BoundResource {
   /// holds the text of each of the template's variables, or is empty.
   std::function<Result<std::vector<ResourceContents>>(
       const Context& context, std::string_view uri,
-      const scrydantic::JsonView& variables)>
+      const schemacpp::JsonView& variables)>
       read{};
   /// Suggests values for the template's variables, by name. A variable without
   /// a provider is suggested nothing.
@@ -116,7 +116,7 @@ struct BoundPrompt {
   std::vector<PromptArgument> arguments{};
   /// Renders the prompt from `arguments`, an object of strings.
   std::function<Result<std::vector<PromptMessage>>(
-      const Context& context, const scrydantic::JsonView& arguments)>
+      const Context& context, const schemacpp::JsonView& arguments)>
       get{};
   /// Suggests values for the arguments, by name. An argument without a
   /// provider is suggested nothing.
@@ -193,12 +193,12 @@ consteval std::string_view resource_problem(std::string_view uri) {
     return variables.problem;
   }
   for (const std::string_view name : variables.names) {
-    if (std::ranges::find(scrydantic::keys_v<Arguments>, name) ==
-        std::ranges::end(scrydantic::keys_v<Arguments>)) {
+    if (std::ranges::find(schemacpp::keys_v<Arguments>, name) ==
+        std::ranges::end(schemacpp::keys_v<Arguments>)) {
       return "a URI template variable names no parameter of the function";
     }
   }
-  for (const scrydantic::FieldDescriptor& field : scrydantic::fields_v<Arguments>) {
+  for (const schemacpp::FieldDescriptor& field : schemacpp::fields_v<Arguments>) {
     if (field.required &&
         std::ranges::find(variables.names, field.key) == variables.names.end()) {
       return "a parameter of the function is not a variable of its URI template";
@@ -209,7 +209,7 @@ consteval std::string_view resource_problem(std::string_view uri) {
 
 template <typename Type> struct is_result : std::false_type {};
 template <typename Type>
-struct is_result<std::expected<Type, scrydantic::Error>> : std::true_type {};
+struct is_result<std::expected<Type, schemacpp::Error>> : std::true_type {};
 
 [[nodiscard]] std::vector<ResourceContents>
 contents_from(std::string_view uri, std::string_view mime_type, std::string text);
@@ -240,7 +240,7 @@ resource_contents(const std::string_view uri, const std::string_view mime_type,
   } else if constexpr (std::is_same_v<Type, std::vector<ResourceContents>>) {
     return contents_from(uri, std::forward<Value>(value));
   } else {
-    Result<scrydantic::Json> json = scrydantic::encode(value);
+    Result<schemacpp::Json> json = schemacpp::encode(value);
     if (!json) {
       return std::unexpected(std::move(json).error());
     }
@@ -294,20 +294,20 @@ consteval Annotation annotation_of(const std::meta::info function) {
 
 // The decode options for text that arrives where a value is wanted: a URI's
 // variables and a prompt's arguments are all strings.
-inline constexpr scrydantic::DecodeOptions from_text{.coerce_scalars = true,
-                                                     .coerce_structures = false};
+inline constexpr schemacpp::DecodeOptions from_text{.coerce_scalars = true,
+                                                    .coerce_structures = false};
 
 // Calls `Function` with the arguments of one read or rendering: on `object`, or
 // without one when `Object` is void.
 template <std::meta::info Function, typename Binding, typename Object>
 auto call_bound(Object* const object, const Context& context,
-                scrydantic::arguments_t<Function, Context, Binding>&& arguments) {
+                schemacpp::arguments_t<Function, Context, Binding>&& arguments) {
   if constexpr (std::is_void_v<Object>) {
-    return scrydantic::try_apply<Function, Context, Binding>(context,
-                                                             std::move(arguments));
+    return schemacpp::try_apply<Function, Context, Binding>(context,
+                                                            std::move(arguments));
   } else {
-    return scrydantic::try_apply<Function, Context, Binding>(*object, context,
-                                                             std::move(arguments));
+    return schemacpp::try_apply<Function, Context, Binding>(*object, context,
+                                                            std::move(arguments));
   }
 }
 
@@ -322,7 +322,7 @@ inline constexpr bool is_suggestion_v =
 template <typename Type>
 inline constexpr bool is_completion_value_v = is_suggestion_v<Type>;
 template <typename Type>
-inline constexpr bool is_completion_value_v<std::expected<Type, scrydantic::Error>> =
+inline constexpr bool is_completion_value_v<std::expected<Type, schemacpp::Error>> =
     is_suggestion_v<Type>;
 
 // How a completion provider takes its request: what has been typed, or the
@@ -533,7 +533,7 @@ consteval bool is_completed() {
     const resource annotation = annotation_of<resource>(Function);
     const template_variables variables = variables_of(annotation.uri.view());
     return std::ranges::find(variables.names,
-                             scrydantic::fields_v<Arguments>[Index].key) !=
+                             schemacpp::fields_v<Arguments>[Index].key) !=
            variables.names.end();
   }
 }
@@ -548,7 +548,7 @@ consteval bool is_supplied(const std::meta::info parameter) {
   // Parenthesized so clang-format, which does not know `^^`, lays it out.
   return std::meta::is_explicit_object_parameter(parameter) || type == context ||
          std::meta::is_complete_type(
-             std::meta::substitute((^^scrydantic::supplier), {type, context}));
+             std::meta::substitute((^^schemacpp::supplier), {type, context}));
 }
 
 // Whether the provider of an mcp::completes is a null pointer or pointer to
@@ -565,7 +565,7 @@ template <typename Provider> consteval bool is_null(const completes<Provider>& n
 template <std::meta::info Function, completing Kind, typename Arguments,
           std::size_t Index, typename Object>
 consteval std::string field_completion_problem() {
-  constexpr std::meta::info member = scrydantic::field_members_v<Arguments>[Index];
+  constexpr std::meta::info member = schemacpp::field_members_v<Arguments>[Index];
   constexpr std::size_t count = completes_of(member).size();
   if constexpr (count == 0) {
     return {};
@@ -617,12 +617,12 @@ consteval std::string_view completion_diagnostic() {
               field_completion_problem<Function, Kind, Arguments, Index, Object>();
           if (text.empty() && !reason.empty()) {
             text = "mcp::Server::add(): the parameter " +
-                   owned_text(scrydantic::fields_v<Arguments>[Index].key) + " of " +
+                   owned_text(schemacpp::fields_v<Arguments>[Index].key) + " of " +
                    function + " " + reason;
           }
         }(),
         ...);
-  }(std::make_index_sequence<scrydantic::fields_v<Arguments>.size()>{});
+  }(std::make_index_sequence<schemacpp::fields_v<Arguments>.size()>{});
   return text.empty() ? std::string_view{} : static_text_of(text);
 }
 
@@ -639,9 +639,9 @@ template <std::meta::info Function, completing Kind, typename Arguments,
           std::size_t Index, typename Object>
 void add_completion(CompletionProviders& providers,
                     const std::shared_ptr<Object>& object) {
-  constexpr std::meta::info member = scrydantic::field_members_v<Arguments>[Index];
+  constexpr std::meta::info member = schemacpp::field_members_v<Arguments>[Index];
   using Value = typename unwrapped<typename[:std::meta::type_of(member):]>::type;
-  std::string key{scrydantic::fields_v<Arguments>[Index].key};
+  std::string key{schemacpp::fields_v<Arguments>[Index].key};
   if constexpr (!is_completed<Function, Kind, Arguments, Index>()) {
     return;
   } else if constexpr (completes_of(member).size() == 1) {
@@ -663,7 +663,7 @@ void add_completion(CompletionProviders& providers,
     providers.emplace(std::move(key),
                       [](const Context& /*unused*/,
                          const CompletionRequest& request) -> Result<Completion> {
-                        return enumerators_from(scrydantic::enumerators_v<Value>,
+                        return enumerators_from(schemacpp::enumerators_v<Value>,
                                                 request.value);
                       });
   }
@@ -677,7 +677,7 @@ CompletionProviders completions_of(const std::shared_ptr<Object>& object) {
   CompletionProviders providers;
   [&]<std::size_t... Index>(std::index_sequence<Index...> /*unused*/) {
     (add_completion<Function, Kind, Arguments, Index, Object>(providers, object), ...);
-  }(std::make_index_sequence<scrydantic::fields_v<Arguments>.size()>{});
+  }(std::make_index_sequence<schemacpp::fields_v<Arguments>.size()>{});
   return providers;
 }
 
@@ -687,9 +687,9 @@ template <std::meta::info Function, typename Binding, typename Object = void>
 BoundResource bind_resource(std::shared_ptr<Object> object = {}) {
   static constexpr resource annotation = annotation_of<resource>(Function);
   constexpr std::string_view member =
-      scrydantic::member_call_diagnostic<Function, Object>("mcp::Server::add");
+      schemacpp::member_call_diagnostic<Function, Object>("mcp::Server::add");
   static_assert(member.empty(), member);
-  using Arguments = scrydantic::arguments_t<Function, Context, Binding>;
+  using Arguments = schemacpp::arguments_t<Function, Context, Binding>;
   static_assert(resource_problem<Arguments>(annotation.uri.view()).empty(),
                 std::string_view{resource_problem<Arguments>(annotation.uri.view())});
   constexpr std::string_view completion =
@@ -709,10 +709,10 @@ BoundResource bind_resource(std::shared_ptr<Object> object = {}) {
         .mime_type = std::string{annotation.mime_type.view()},
         .read = [object = std::move(object)](const Context& context,
                                              const std::string_view uri,
-                                             const scrydantic::JsonView& variables)
+                                             const schemacpp::JsonView& variables)
             -> Result<std::vector<ResourceContents>> {
           Result<Arguments> arguments =
-              scrydantic::decode<Arguments>(variables, from_text);
+              schemacpp::decode<Arguments>(variables, from_text);
           if (!arguments) {
             return std::unexpected(std::move(arguments).error());
           }
@@ -735,9 +735,9 @@ template <std::meta::info Function, typename Binding, typename Object = void>
 BoundPrompt bind_prompt(std::shared_ptr<Object> object = {}) {
   static constexpr prompt annotation = annotation_of<prompt>(Function);
   constexpr std::string_view member =
-      scrydantic::member_call_diagnostic<Function, Object>("mcp::Server::add");
+      schemacpp::member_call_diagnostic<Function, Object>("mcp::Server::add");
   static_assert(member.empty(), member);
-  using Arguments = scrydantic::arguments_t<Function, Context, Binding>;
+  using Arguments = schemacpp::arguments_t<Function, Context, Binding>;
   constexpr std::string_view completion =
       completion_diagnostic<Function, completing::prompt, Arguments, Object>();
   static_assert(completion.empty(), completion);
@@ -752,10 +752,10 @@ BoundPrompt bind_prompt(std::shared_ptr<Object> object = {}) {
         .description = std::string{annotation.description.view()},
         .arguments = {},
         .get = [object = std::move(object)](const Context& context,
-                                            const scrydantic::JsonView& arguments)
+                                            const schemacpp::JsonView& arguments)
             -> Result<std::vector<PromptMessage>> {
           Result<Arguments> decoded =
-              scrydantic::decode<Arguments>(arguments, from_text);
+              schemacpp::decode<Arguments>(arguments, from_text);
           if (!decoded) {
             return std::unexpected(std::move(decoded).error());
           }
@@ -769,9 +769,9 @@ BoundPrompt bind_prompt(std::shared_ptr<Object> object = {}) {
         .completions = std::move(completions),
     };
     // In parameter order, where fields_v lists the fields by key.
-    for (const std::size_t position : scrydantic::declaration_order_v<Arguments>) {
-      const scrydantic::FieldDescriptor& field =
-          scrydantic::fields_v<Arguments>[position];
+    for (const std::size_t position : schemacpp::declaration_order_v<Arguments>) {
+      const schemacpp::FieldDescriptor& field =
+          schemacpp::fields_v<Arguments>[position];
       bound.arguments.push_back({.name = std::string{field.key},
                                  .description = std::string{field.description},
                                  .required = field.required});
@@ -801,11 +801,11 @@ consteval std::meta::info toolbox_class(const std::meta::info type) {
 consteval std::vector<std::meta::info> marked(const std::meta::info entity,
                                               const std::meta::info annotation) {
   if (std::meta::is_namespace(entity)) {
-    return scrydantic::annotated_functions_of(entity, annotation);
+    return schemacpp::annotated_functions_of(entity, annotation);
   }
   if (const std::meta::info toolbox = toolbox_class(entity);
       toolbox != std::meta::info{}) {
-    return scrydantic::annotated_functions_of(toolbox, annotation);
+    return schemacpp::annotated_functions_of(toolbox, annotation);
   }
   if (std::meta::is_function(entity) &&
       !std::meta::annotations_of_with_type(entity, annotation).empty()) {
@@ -823,7 +823,7 @@ consteval std::meta::info entries_of(const std::meta::info entity,
     found.push_back(std::meta::substitute(
         ^^entry, {
                      std::meta::reflect_constant(function),
-                     scrydantic::binding_of(function, ^^Context)}));
+                     schemacpp::binding_of(function, ^^Context)}));
   }
   return std::meta::substitute(^^entries, found);
 }

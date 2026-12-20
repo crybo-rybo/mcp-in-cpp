@@ -1,4 +1,4 @@
-// The protocol's own messages, as the plain structs Scrydantic encodes. Each is
+// The protocol's own messages, as the plain structs schemacpp encodes. Each is
 // named as the MCP schema names it. They are written, never read: a message is
 // read through a JsonView, because its envelope decides what the rest must be.
 #pragma once
@@ -10,18 +10,18 @@
 #include <mcp/content.hpp>
 #include <mcp/context.hpp>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace mcp::wire {
 
-using scrydantic::camel_case;
-using scrydantic::Json;
-using scrydantic::name;
-using scrydantic::rename_all;
-using scrydantic::skip_null;
+using schemacpp::camel_case;
+using schemacpp::Json;
+using schemacpp::name;
+using schemacpp::rename_all;
+using schemacpp::skip_null;
 
 // JSON-RPC's own error codes, and the ones MCP 2026-07-28 allocates.
 inline constexpr int parse_error = -32700;

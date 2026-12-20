@@ -36,7 +36,7 @@ template <typename T> using Answered = std::expected<T, Refusal>;
 [[nodiscard]] Answered<FormRequest> read_form(std::string_view params);
 // The result of elicitation/create for the handler's answer to a form of this
 // schema, with the schema's defaults in accepted content.
-[[nodiscard]] Answered<std::string> write_form(const Answer<scrydantic::Json>& answer,
+[[nodiscard]] Answered<std::string> write_form(const Answer<schemacpp::Json>& answer,
                                                std::string_view schema);
 // `content`, a JSON object on one line, with each property of the form's
 // schema that it leaves out and that has a `default`, at that default.

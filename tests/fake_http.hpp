@@ -14,7 +14,7 @@
 #include <mcp/http_client.hpp>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -69,23 +69,23 @@ struct Request {
 
   // The JSON-RPC id of the body as JSON text, or empty for none.
   [[nodiscard]] std::string id() const {
-    const scrydantic::Result<scrydantic::JsonView> body_view =
-        scrydantic::JsonView::parse(body);
+    const schemacpp::Result<schemacpp::JsonView> body_view =
+        schemacpp::JsonView::parse(body);
     if (!body_view) {
       return {};
     }
-    const std::optional<scrydantic::JsonView> found = body_view->find("id");
+    const std::optional<schemacpp::JsonView> found = body_view->find("id");
     return found.has_value() ? found->to_json().text : std::string{};
   }
 
 private:
   [[nodiscard]] std::optional<std::string> member(const std::string_view key) const {
-    const scrydantic::Result<scrydantic::JsonView> body_view =
-        scrydantic::JsonView::parse(body);
+    const schemacpp::Result<schemacpp::JsonView> body_view =
+        schemacpp::JsonView::parse(body);
     if (!body_view) {
       return std::nullopt;
     }
-    const std::optional<scrydantic::JsonView> found = body_view->find(key);
+    const std::optional<schemacpp::JsonView> found = body_view->find(key);
     const std::optional<std::string_view> text =
         found.has_value() ? found->string() : std::nullopt;
     return text.has_value() ? std::optional<std::string>{std::string{*text}}

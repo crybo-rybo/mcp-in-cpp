@@ -20,7 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -244,13 +244,13 @@ TEST_CASE("a request on the session's stream is answered, with the form's defaul
   CHECK(answer->method == "POST");
   CHECK(answer->header("Mcp-Session-Id") == "s1");
   CHECK(answer->header("MCP-Protocol-Version") == "2025-11-25");
-  const scrydantic::Result<scrydantic::JsonView> body =
-      scrydantic::JsonView::parse(answer->body);
+  const schemacpp::Result<schemacpp::JsonView> body =
+      schemacpp::JsonView::parse(answer->body);
   REQUIRE(body.has_value());
-  const std::optional<scrydantic::JsonView> result = body->find("result");
+  const std::optional<schemacpp::JsonView> result = body->find("result");
   REQUIRE(result.has_value());
   CHECK(result->find("action")->string() == "accept");
-  const std::optional<scrydantic::JsonView> content = result->find("content");
+  const std::optional<schemacpp::JsonView> content = result->find("content");
   REQUIRE(content.has_value());
   CHECK(content->find("name")->string() == "John Doe");
   CHECK(content->find("age")->unsigned_integer() == 30U);
