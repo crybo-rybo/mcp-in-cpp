@@ -2,7 +2,6 @@
 #include "features.hpp"
 #include "jsonrpc.hpp"
 #include "routing.hpp"
-#include "verbatim.hpp"
 #include "wire.hpp"
 
 #include <algorithm>
@@ -1223,31 +1222,32 @@ void Client::State::notified(const JsonView& document, const std::string_view me
   }
 }
 
+struct[[
+  = scrydantic::rename_all{scrydantic::camel_case}, = scrydantic::ignore_unknown,
+  = scrydantic::skip_null, = scrydantic::default_on_error
+]] ProgressNotification {
+  std::uint64_t progress_token;
+  double progress;
+  std::optional<double> total;
+  std::string message{};
+};
+
 void Client::State::progressed(const JsonView& document) {
   const std::optional<JsonView> params = document.find("params");
-  if (!is_object(params)) {
+  const scrydantic::Result<ProgressNotification> note =
+      params.has_value() ? scrydantic::decode<ProgressNotification>(*params)
+                         : std::unexpected(scrydantic::Error{});
+  if (!note) {
     return;
   }
-  const std::optional<JsonView> token = params->find("progressToken");
-  const std::optional<std::uint64_t> id =
-      token.has_value() ? token->unsigned_integer() : std::nullopt;
-  const std::optional<JsonView> progress = params->find("progress");
-  const std::optional<double> value =
-      progress.has_value() ? progress->number() : std::nullopt;
-  if (!id.has_value() || !value.has_value()) {
-    return;
-  }
-  ProgressReport report{.progress = *value, .total = std::nullopt, .message = {}};
-  if (const std::optional<JsonView> total = params->find("total")) {
-    report.total = total->number();
-  }
-  report.message = std::string{text_of(*params, "message").value_or("")};
+  const ProgressReport report{
+      .progress = note->progress, .total = note->total, .message = note->message};
 
   const std::function<void(const ProgressReport&)>* receiver = nullptr;
   std::shared_ptr<Pending> pending;
   {
     const std::scoped_lock lock{mutex_};
-    const auto found = pending_.find(*id);
+    const auto found = pending_.find(note->progress_token);
     if (found == pending_.end() || found->second->progress == nullptr) {
       return;
     }
@@ -1700,6 +1700,18 @@ namespace {
   return fault(Fault::transport, "the client has been moved from");
 }
 
+struct[[
+  = scrydantic::rename_all{scrydantic::camel_case}, = scrydantic::ignore_unknown,
+  = scrydantic::skip_null, = scrydantic::default_on_error
+]] ToolEntry {
+  std::string name;
+  std::string title{};
+  std::string description{};
+  Json input_schema;
+  std::optional<Json> output_schema;
+  std::optional<Json> annotations;
+};
+
 // Reads the tools of one page of tools/list into `tools`.
 [[nodiscard]] Reply<void> read_tools(const Response& response,
                                      std::vector<Tool>& tools) {
@@ -1710,29 +1722,22 @@ namespace {
   }
   for (std::size_t index = 0; index < list->size(); ++index) {
     const JsonView entry = *list->at(index);
-    const std::optional<std::string_view> name =
-        entry.kind() == JsonKind::object ? text_of(entry, "name") : std::nullopt;
-    const std::optional<JsonView> input_schema = entry.find("inputSchema");
-    if (!name.has_value() || !is_object(input_schema)) {
+    const scrydantic::Result<ToolEntry> decoded =
+        entry.kind() == JsonKind::object && is_object(entry.find("inputSchema"))
+            ? scrydantic::decode<ToolEntry>(entry)
+            : std::unexpected(scrydantic::Error{});
+    if (!decoded) {
       return std::unexpected(
           fault(Fault::protocol,
                 join({"tool ", std::to_string(index),
                       " of the server's list needs a name and an inputSchema"})));
     }
-    Tool tool{.name = std::string{*name},
-              .title = std::string{text_of(entry, "title").value_or("")},
-              .description = std::string{text_of(entry, "description").value_or("")},
-              .input_schema = {.text = std::string{input_schema->source()}},
-              .output_schema = std::nullopt,
-              .annotations = std::nullopt};
-    for (const auto& [key, member] : {std::pair{"outputSchema", &tool.output_schema},
-                                      std::pair{"annotations", &tool.annotations}}) {
-      const std::optional<JsonView> value = entry.find(key);
-      if (value.has_value() && value->kind() != JsonKind::null) {
-        *member = Json{.text = std::string{value->source()}};
-      }
-    }
-    tools.push_back(std::move(tool));
+    tools.push_back({.name = std::move(decoded->name),
+                     .title = std::move(decoded->title),
+                     .description = std::move(decoded->description),
+                     .input_schema = std::move(decoded->input_schema),
+                     .output_schema = std::move(decoded->output_schema),
+                     .annotations = std::move(decoded->annotations)});
   }
   return {};
 }
@@ -1770,6 +1775,17 @@ namespace {
   return result;
 }
 
+struct[[
+  = scrydantic::rename_all{scrydantic::camel_case}, = scrydantic::ignore_unknown,
+  = scrydantic::skip_null, = scrydantic::default_on_error
+]] ToolHints {
+  std::string title{};
+  std::optional<bool> read_only_hint;
+  std::optional<bool> destructive_hint;
+  std::optional<bool> idempotent_hint;
+  std::optional<bool> open_world_hint;
+};
+
 } // namespace
 
 ToolInfo Tool::info() const {
@@ -1777,21 +1793,18 @@ ToolInfo Tool::info() const {
   if (!annotations.has_value()) {
     return info;
   }
-  const scrydantic::Result<JsonView> parsed = JsonView::parse(*annotations);
-  if (!parsed || parsed->kind() != JsonKind::object) {
+  const scrydantic::Result<ToolHints> hints =
+      scrydantic::decode<ToolHints>(*annotations);
+  if (!hints) {
     return info;
   }
   if (info.title.empty()) {
-    info.title = std::string{text_of(*parsed, "title").value_or("")};
+    info.title = hints->title;
   }
-  for (const auto& [key, hint] : {std::pair{"readOnlyHint", &info.read_only},
-                                  std::pair{"destructiveHint", &info.destructive},
-                                  std::pair{"idempotentHint", &info.idempotent},
-                                  std::pair{"openWorldHint", &info.open_world}}) {
-    if (const std::optional<JsonView> value = parsed->find(key)) {
-      *hint = value->boolean();
-    }
-  }
+  info.read_only = hints->read_only_hint;
+  info.destructive = hints->destructive_hint;
+  info.idempotent = hints->idempotent_hint;
+  info.open_world = hints->open_world_hint;
   return info;
 }
 
@@ -1899,7 +1912,8 @@ Reply<ToolResult> Client::call_tool_text(const std::string_view name,
         fault(Fault::protocol, "the arguments of a tool call must be a JSON object"));
   }
   // The arguments go as the caller wrote them, on one line.
-  const std::string compacted = verbatim::compact(arguments);
+  const std::string compacted =
+      scrydantic::compact_json(arguments).value_or(parsed->to_json().text);
   for (bool retried = false;; retried = true) {
     const std::optional<std::vector<HttpHeader>> headers =
         state_->routed(name, compacted);

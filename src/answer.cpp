@@ -1,7 +1,6 @@
 #include "answer.hpp"
 
 #include "jsonrpc.hpp"
-#include "verbatim.hpp"
 #include "wire.hpp"
 
 #include <cstddef>
@@ -180,11 +179,11 @@ std::string with_defaults(std::string content, const std::string_view schema) {
     if (given->find(key).has_value() || !value.has_value()) {
       continue;
     }
-    // The default goes as the server wrote it.
+    // The default goes as the server wrote it, on one line.
     added += ',';
     added += scrydantic::escape_json_string(key);
     added += ':';
-    added += verbatim::compact(value->source());
+    added += scrydantic::compact_json(value->source()).value_or(value->to_json().text);
   }
   if (added.empty()) {
     return content;
@@ -204,9 +203,11 @@ Answered<std::string> write_form(const Answer<Json>& answer,
   constexpr std::string_view handler = "elicitation";
   wire::ElicitResult result{.action = answer.action, .content = std::nullopt};
   if (answer.action == Action::accept) {
-    const std::string text =
-        verbatim::compact(answer.content.has_value() ? answer.content->text : "{}");
-    const scrydantic::Result<JsonView> content = JsonView::parse(text);
+    const std::optional<std::string> text = scrydantic::compact_json(
+        answer.content.has_value() ? answer.content->text : "{}");
+    const scrydantic::Result<JsonView> content =
+        text.has_value() ? JsonView::parse(*text)
+                         : std::unexpected(scrydantic::Error{});
     if (!content || content->kind() != JsonKind::object) {
       return unsendable(handler, "accepted content must be a JSON object");
     }
@@ -218,7 +219,7 @@ Answered<std::string> write_form(const Answer<Json>& answer,
                                          "or a list of strings"}));
       }
     }
-    result.content = Json{.text = with_defaults(text, schema)};
+    result.content = Json{.text = with_defaults(*text, schema)};
   }
   scrydantic::Result<Json> encoded = scrydantic::encode_verbatim(result);
   if (!encoded) {
