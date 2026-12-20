@@ -200,7 +200,7 @@ server that handles requests on several threads calls the endpoint from each.
 - **CMake 3.30 or newer**
 
 schemacpp 0.11.0 is fetched automatically at configure time unless an installed
-schemacpp 0.10 is found via `find_package`.
+schemacpp 0.11 is found via `find_package`.
 
 ## Add it to your project
 
@@ -211,7 +211,7 @@ include(FetchContent)
 FetchContent_Declare(
   mcp-in-cpp
   GIT_REPOSITORY https://github.com/crybo-rybo/mcp-in-cpp.git
-  GIT_TAG v0.3.0
+  GIT_TAG v0.4.0
 )
 FetchContent_MakeAvailable(mcp-in-cpp)
 target_link_libraries(my_app PRIVATE mcp::mcp)
@@ -225,7 +225,7 @@ cmake --install build/release --prefix /opt/mcp
 ```
 
 ```cmake
-find_package(mcp-in-cpp 0.3 REQUIRED)  # with /opt/mcp in CMAKE_PREFIX_PATH
+find_package(mcp-in-cpp 0.4 REQUIRED)  # with /opt/mcp in CMAKE_PREFIX_PATH
 target_link_libraries(my_app PRIVATE mcp::mcp)
 ```
 
