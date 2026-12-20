@@ -626,6 +626,12 @@ Server& Server::log(Log sink) {
   return *this;
 }
 
+Server& Server::add(scrydantic::BoundTool<Context> tool) {
+  std::vector<scrydantic::BoundTool<Context>> tools;
+  tools.push_back(std::move(tool));
+  return add_bound(std::move(tools), {});
+}
+
 Server& Server::add(std::vector<scrydantic::BoundTool<Context>> tools) {
   return add_bound(std::move(tools), {});
 }
@@ -671,11 +677,8 @@ Server& Server::add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
                      .idempotent = found.info.idempotent.value(),
                      .open_world = found.info.open_world.value()});
   }
-  std::vector<scrydantic::BoundTool<Context>> all = tools_.release();
-  all.insert(all.end(), std::make_move_iterator(tools.begin()),
-             std::make_move_iterator(tools.end()));
   scrydantic::Result<scrydantic::ToolSet<Context>> set =
-      scrydantic::ToolSet<Context>::make(std::move(all));
+      scrydantic::ToolSet<Context>::make(tools_.release(), std::move(tools));
   if (!set) {
     problem_ = set.error();
     write_tool_lists();

@@ -446,3 +446,66 @@ TEST_CASE("scrydantic 0.7 annotations and schema behavior work under mcp::") {
             R"("name":"schedule","arguments":{"priority":"low","count":70000})")) ==
         called("2", text_content("$.count must be at most 65535", true)));
 }
+
+namespace v08_features {
+
+struct MultiplyArgs {
+  std::int32_t left;
+  std::int32_t right;
+};
+
+[[= mcp::tool{"Format a timestamp"}]] inline std::string
+    format_time(std::int64_t seconds, std::string zone = "UTC",
+                bool with_date = false) {
+  return std::to_string(seconds) + "@" + zone + (with_date ? "+date" : "");
+}
+
+} // namespace v08_features
+
+TEST_CASE(
+    "scrydantic 0.8 tool binding and dependentRequired schemas work under mcp::") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^v08_features>();
+  server.add(scrydantic::make_tool<v08_features::MultiplyArgs, mcp::Context>(
+      "multiply", "Multiply two integers",
+      [](const mcp::Context&, const v08_features::MultiplyArgs& args) {
+        return args.left * args.right;
+      }));
+  server.annotate("multiply", {.title = "Multiply", .read_only = true});
+  REQUIRE(server.status().has_value());
+
+  REQUIRE(server.tools().size() == 2);
+  const std::string& format_schema = server.tools()[0].input_schema.text;
+  CHECK(format_schema.find(R"("dependentRequired":{"with_date":["zone"]})") !=
+        std::string::npos);
+
+  const scrydantic::BoundTool<mcp::Context>& multiply = server.tools()[1];
+  CHECK(multiply.name == "multiply");
+  CHECK(multiply.input_schema.text ==
+        R"({"additionalProperties":false,"properties":{"left":{"type":"integer"},)"
+        R"("right":{"type":"integer"}},"required":["left","right"],"type":"object"})");
+  REQUIRE(multiply.output_schema.has_value());
+  CHECK(multiply.output_schema->text == R"({"type":"integer"})");
+
+  mcp::Connection connection{server};
+  CHECK(connection.handle(modern(
+            "1", "tools/call",
+            R"("name":"format_time","arguments":{"seconds":42,"with_date":true})")) ==
+        called("1", text_content(R"($.zone is required when \"with_date\" is given)",
+                                 true)));
+  CHECK(connection.handle(
+            modern("2", "tools/call",
+                   R"("name":"format_time","arguments":{"seconds":42,"zone":"CET",)"
+                   R"("with_date":true})")) ==
+        called("2", text_content("42@CET+date", false), R"("42@CET+date")"));
+  CHECK(connection.handle(
+            modern("3", "tools/call",
+                   R"("name":"multiply","arguments":{"left":6,"right":7})")) ==
+        called("3", text_content("42", false), "42"));
+
+  // Combining a second tool with the same name fails server.status().
+  server.add(scrydantic::make_tool<v08_features::MultiplyArgs, mcp::Context>(
+      "multiply", "Duplicate multiply",
+      [](const v08_features::MultiplyArgs&) { return 0; }));
+  CHECK_FALSE(server.status().has_value());
+}
