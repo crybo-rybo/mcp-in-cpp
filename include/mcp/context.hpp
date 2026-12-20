@@ -6,51 +6,51 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <stop_token>
 #include <string_view>
 
 namespace mcp {
 
 // A server's source can spell everything it needs under mcp::. These are
-// Scrydantic's own annotations and types, so the Scrydantic guide describes
+// schemacpp's own annotations and types, so the schemacpp guide describes
 // them.
-using scrydantic::camel_case;
-using scrydantic::check;
-using scrydantic::DecodeOptions;
-using scrydantic::default_on_error;
-using scrydantic::default_tag;
-using scrydantic::deprecated;
-using scrydantic::description;
-using scrydantic::emit_null;
-using scrydantic::Error;
-using scrydantic::fail;
-using scrydantic::flatten;
-using scrydantic::format;
-using scrydantic::ignore_unknown;
-using scrydantic::items;
-using scrydantic::Json;
-using scrydantic::kebab_case;
-using scrydantic::keyword;
-using scrydantic::keyword_string;
-using scrydantic::length;
-using scrydantic::multiple_of;
-using scrydantic::name;
-using scrydantic::pascal_case;
-using scrydantic::pattern;
-using scrydantic::range;
-using scrydantic::rename_all;
-using scrydantic::Result;
-using scrydantic::screaming_snake_case;
-using scrydantic::skip_null;
-using scrydantic::Status;
-using scrydantic::tag;
-using scrydantic::tag_key;
-using scrydantic::title;
-using scrydantic::tool;
-using scrydantic::tool_error;
-using scrydantic::transparent;
-using scrydantic::validator;
+using schemacpp::camel_case;
+using schemacpp::check;
+using schemacpp::DecodeOptions;
+using schemacpp::default_on_error;
+using schemacpp::default_tag;
+using schemacpp::deprecated;
+using schemacpp::description;
+using schemacpp::emit_null;
+using schemacpp::Error;
+using schemacpp::fail;
+using schemacpp::flatten;
+using schemacpp::format;
+using schemacpp::ignore_unknown;
+using schemacpp::items;
+using schemacpp::Json;
+using schemacpp::kebab_case;
+using schemacpp::keyword;
+using schemacpp::keyword_string;
+using schemacpp::length;
+using schemacpp::multiple_of;
+using schemacpp::name;
+using schemacpp::pascal_case;
+using schemacpp::pattern;
+using schemacpp::range;
+using schemacpp::rename_all;
+using schemacpp::Result;
+using schemacpp::screaming_snake_case;
+using schemacpp::skip_null;
+using schemacpp::Status;
+using schemacpp::tag;
+using schemacpp::tag_key;
+using schemacpp::title;
+using schemacpp::tool;
+using schemacpp::tool_error;
+using schemacpp::transparent;
+using schemacpp::validator;
 
 /// The protocol revision a Connection serves statelessly, from the metadata
 /// that each request carries.
@@ -147,7 +147,7 @@ public:
   void log(LogLevel level, std::string_view message) const;
 
   /// Sends a message of any JSON, if the client takes its level.
-  void log(LogLevel level, const scrydantic::Json& data) const;
+  void log(LogLevel level, const schemacpp::Json& data) const;
 
   void debug(const std::string_view message) const { log(LogLevel::debug, message); }
   void info(const std::string_view message) const { log(LogLevel::info, message); }
@@ -164,7 +164,7 @@ private:
   State* state_{};
 };
 
-/// What the server knows about the call it is serving. It is the Scrydantic
+/// What the server knows about the call it is serving. It is the schemacpp
 /// call context of every tool: a tool may take it as a leading
 /// `const mcp::Context&` parameter, which is not part of its input schema.
 struct Context {
@@ -189,21 +189,21 @@ struct Context {
 } // namespace mcp
 
 /// Lets a tool take a std::stop_token parameter in any position: Context::stop.
-template <> struct scrydantic::supplier<std::stop_token, mcp::Context> {
+template <> struct schemacpp::supplier<std::stop_token, mcp::Context> {
   static std::stop_token supply(const mcp::Context& context) noexcept {
     return context.stop;
   }
 };
 
 /// Lets a function take an mcp::Logger parameter in any position.
-template <> struct scrydantic::supplier<mcp::Logger, mcp::Context> {
+template <> struct schemacpp::supplier<mcp::Logger, mcp::Context> {
   static mcp::Logger supply(const mcp::Context& context) noexcept {
     return context.logger;
   }
 };
 
 /// Lets a tool take an mcp::Progress parameter in any position.
-template <> struct scrydantic::supplier<mcp::Progress, mcp::Context> {
+template <> struct schemacpp::supplier<mcp::Progress, mcp::Context> {
   static mcp::Progress supply(const mcp::Context& context) noexcept {
     return context.progress;
   }

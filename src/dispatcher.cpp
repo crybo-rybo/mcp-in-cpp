@@ -5,7 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -14,8 +14,8 @@
 
 namespace mcp::detail {
 
-using scrydantic::JsonKind;
-using scrydantic::JsonView;
+using schemacpp::JsonKind;
+using schemacpp::JsonView;
 
 Dispatcher::Dispatcher(Connection& connection, Notify out, const std::size_t workers)
     : connection_{&connection}, out_{std::move(out)} {
@@ -26,7 +26,7 @@ Dispatcher::Dispatcher(Connection& connection, Notify out, const std::size_t wor
 }
 
 void Dispatcher::submit(std::string message) {
-  const scrydantic::Result<JsonView> document = JsonView::parse(message);
+  const schemacpp::Result<JsonView> document = JsonView::parse(message);
   const std::optional<JsonView> method =
       document && document->kind() == JsonKind::object ? document->find("method")
                                                        : std::nullopt;

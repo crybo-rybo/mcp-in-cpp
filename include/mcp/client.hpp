@@ -44,7 +44,7 @@
 #include <memory>
 #include <meta>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -78,7 +78,7 @@ struct FormRequest {
   /// The JSON Schema of the form, as the server wrote it: a flat object whose
   /// properties are strings, numbers, booleans, and enumerations, each of which
   /// may give a `default`. A `$ref` in it is never fetched.
-  scrydantic::Json schema{};
+  schemacpp::Json schema{};
 };
 
 /// One log message of the server's, from `notifications/message`.
@@ -88,7 +88,7 @@ struct LogMessage {
   /// The name of the logger that wrote it, or empty when the server named none.
   std::string logger{};
   /// What the server logged, as the server wrote it: any JSON, often a string.
-  scrydantic::Json data{};
+  schemacpp::Json data{};
 };
 
 /// How a client presents itself, how long it waits, and how it answers what a
@@ -156,7 +156,7 @@ struct ClientOptions {
   /// `default` is sent with that default, as a form that starts with the
   /// defaults filled in sends it. Content given with Action::decline or
   /// Action::cancel is not sent.
-  std::function<Answer<scrydantic::Json>(const FormRequest& form)> elicitation{};
+  std::function<Answer<schemacpp::Json>(const FormRequest& form)> elicitation{};
   /// Asks the client's model for a message. The client declares sampling, but
   /// not its `tools` or `context`, when this is set. An error refuses the
   /// request, as a person who does not let the server use the model does.
@@ -230,7 +230,7 @@ struct ServerInfo {
   /// The server's guidance on how to use it, if it gave any.
   std::optional<std::string> instructions{};
   /// The server's capabilities object, as the server wrote it.
-  scrydantic::Json capabilities{.text = "{}"};
+  schemacpp::Json capabilities{.text = "{}"};
   /// The protocol revision the client speaks with the server.
   std::string protocol_version{};
   /// The era of that revision: Era::modern or Era::legacy.
@@ -249,12 +249,12 @@ struct Tool {
   std::string description{};
   /// The JSON Schema of the tool's arguments, as the server wrote it. A `$ref`
   /// in it is never fetched.
-  scrydantic::Json input_schema{};
+  schemacpp::Json input_schema{};
   /// The JSON Schema of the tool's structured content, as the server wrote it,
   /// if it gave one.
-  std::optional<scrydantic::Json> output_schema{};
+  std::optional<schemacpp::Json> output_schema{};
   /// The tool's annotations object, as the server wrote it, if it gave one.
-  std::optional<scrydantic::Json> annotations{};
+  std::optional<schemacpp::Json> annotations{};
 
   /// The tool's title and the hints of its annotations that are booleans. The
   /// title is `title`, or else the annotations' own `title`, as the protocol
@@ -270,7 +270,7 @@ struct ToolResult {
   /// The blocks for the model.
   Content content{};
   /// The result as a value, as the server wrote it, if it sent one.
-  std::optional<scrydantic::Json> structured_content{};
+  std::optional<schemacpp::Json> structured_content{};
   /// Whether the tool reported a failure.
   bool is_error{};
 };
@@ -289,11 +289,11 @@ struct Resource {
   /// Its size in bytes, if the server knows.
   std::optional<std::int64_t> size{};
   /// Its annotations object, as the server wrote it, if it gave one.
-  std::optional<scrydantic::Json> annotations{};
+  std::optional<schemacpp::Json> annotations{};
   /// Its icons, as the server wrote them, if it gave any.
-  std::optional<scrydantic::Json> icons{};
+  std::optional<schemacpp::Json> icons{};
   /// Its `_meta` object, as the server wrote it, if it gave one.
-  std::optional<scrydantic::Json> meta{};
+  std::optional<schemacpp::Json> meta{};
 };
 
 /// A template of resources that a server offers, from
@@ -311,11 +311,11 @@ struct ResourceTemplate {
   /// not say.
   std::string mime_type{};
   /// Its annotations object, as the server wrote it, if it gave one.
-  std::optional<scrydantic::Json> annotations{};
+  std::optional<schemacpp::Json> annotations{};
   /// Its icons, as the server wrote them, if it gave any.
-  std::optional<scrydantic::Json> icons{};
+  std::optional<schemacpp::Json> icons{};
   /// Its `_meta` object, as the server wrote it, if it gave one.
-  std::optional<scrydantic::Json> meta{};
+  std::optional<schemacpp::Json> meta{};
 };
 
 /// A prompt that a server offers, from `prompts/list`.
@@ -338,9 +338,9 @@ struct Prompt {
   std::string description{};
   std::vector<Argument> arguments{};
   /// Its icons, as the server wrote them, if it gave any.
-  std::optional<scrydantic::Json> icons{};
+  std::optional<schemacpp::Json> icons{};
   /// Its `_meta` object, as the server wrote it, if it gave one.
-  std::optional<scrydantic::Json> meta{};
+  std::optional<schemacpp::Json> meta{};
 };
 
 /// A prompt as the server rendered it for some arguments, from `prompts/get`.
@@ -430,32 +430,32 @@ consteval bool is_toolbox_member(const std::meta::info function) {
 
 // Whether a member function carries mcp::tool.
 consteval bool carries_tool(const std::meta::info function) {
-  return std::ranges::contains(scrydantic::annotated_functions_of(
-                                   std::meta::parent_of(function), ^^scrydantic::tool),
+  return std::ranges::contains(schemacpp::annotated_functions_of(
+                                   std::meta::parent_of(function), ^^schemacpp::tool),
                                function);
 }
 
 // The position of a tool member function among the tools of its class, as
 // the class's toolbox binding lists them.
 consteval std::size_t tool_position(const std::meta::info function) {
-  const std::vector<std::meta::info> tools = scrydantic::annotated_functions_of(
-      std::meta::parent_of(function), ^^scrydantic::tool);
+  const std::vector<std::meta::info> tools = schemacpp::annotated_functions_of(
+      std::meta::parent_of(function), ^^schemacpp::tool);
   return static_cast<std::size_t>(std::ranges::find(tools, function) - tools.begin());
 }
 
 // The error of a typed call whose arguments did not encode.
-[[nodiscard]] ClientError unsendable(const scrydantic::Error& error);
+[[nodiscard]] ClientError unsendable(const schemacpp::Error& error);
 // The error of a typed call whose tool reported a failure: its text.
 [[nodiscard]] ClientError tool_failed(const ToolResult& result);
 // The error of a typed call whose result did not decode.
-[[nodiscard]] ClientError mismatched(const scrydantic::Error& error);
+[[nodiscard]] ClientError mismatched(const schemacpp::Error& error);
 // The JSON a typed call decodes its result from: the structured content, or
 // else the one text block, read as JSON. When `text` is set, the caller wants a
 // string, which a text block that is not a JSON string is as it is.
-[[nodiscard]] Reply<scrydantic::Json> typed_source(const ToolResult& result, bool text);
+[[nodiscard]] Reply<schemacpp::Json> typed_source(const ToolResult& result, bool text);
 // The value inside structured content of the form `{"result": value}`, as some
 // servers wrap a result that is not an object, or nothing for any other form.
-[[nodiscard]] std::optional<scrydantic::Json> wrapped_result(const ToolResult& result);
+[[nodiscard]] std::optional<schemacpp::Json> wrapped_result(const ToolResult& result);
 
 // Whether a function carries an annotation of this type, or of a
 // specialization of this class template.
@@ -491,7 +491,7 @@ consteval Annotation carried(const std::meta::info function, const Annotation no
 // mean what it means in C++.
 template <typename Arguments>
 consteval bool leaves_out(const std::meta::info function) {
-  for (const scrydantic::FieldDescriptor& field : scrydantic::fields_v<Arguments>) {
+  for (const schemacpp::FieldDescriptor& field : schemacpp::fields_v<Arguments>) {
     if (field.required) {
       return false;
     }
@@ -514,7 +514,7 @@ consteval bool leaves_out(const std::meta::info function) {
 // that call() itself reports it.
 template <typename Arguments>
 consteval bool call_leaves_out(const std::meta::info function) {
-  return !carries(function, ^^scrydantic::tool) || leaves_out<Arguments>(function);
+  return !carries(function, ^^schemacpp::tool) || leaves_out<Arguments>(function);
 }
 
 // Whether a typed read of `function` may leave out its arguments: as for a
@@ -566,12 +566,12 @@ consteval std::meta::info read_value_of(const std::meta::info function) {
 // object of the variables' values: `{name}` percent-encoded, `{+name}` as it
 // is. The URI is one that match_uri_template() reads back to the same values.
 [[nodiscard]] Reply<std::string> expand_uri(std::string_view uri_template,
-                                            const scrydantic::Json& arguments);
+                                            const schemacpp::Json& arguments);
 // The text of each member of `arguments`, a JSON object, as a prompt takes
 // it: a string as it is, a number or a boolean as JSON spells it. A member
 // that is null is left out.
 [[nodiscard]] Reply<std::map<std::string, std::string>>
-argument_texts(const scrydantic::Json& arguments);
+argument_texts(const schemacpp::Json& arguments);
 // What a resource holds, from the one item of its contents: its text, its
 // bytes, or the item itself.
 [[nodiscard]] Reply<std::string> resource_text(std::vector<ResourceContents> contents);
@@ -598,8 +598,8 @@ template <typename T> Reply<T> resource_value(std::vector<ResourceContents> cont
       if (!text) {
         return std::unexpected(std::move(text).error());
       }
-      scrydantic::Result<T> value =
-          scrydantic::decode<T>(scrydantic::Json{std::move(*text)});
+      schemacpp::Result<T> value =
+          schemacpp::decode<T>(schemacpp::Json{std::move(*text)});
       if (!value) {
         return std::unexpected(mismatched(value.error()));
       }
@@ -657,7 +657,7 @@ public:
   /// written. Anything else fails with Fault::protocol, unsent.
   /// @return The result, a tool's own failure included, or why the call failed.
   Reply<ToolResult> call_tool(std::string_view name,
-                              const scrydantic::Json& arguments = {.text = "{}"},
+                              const schemacpp::Json& arguments = {.text = "{}"},
                               const CallOptions& options = {});
 
   /// Calls a tool by name with JSON argument text: a string literal,
@@ -670,7 +670,7 @@ public:
 
   /// Calls a tool by name with C++ types of the caller's choosing.
   ///
-  /// The arguments are encoded as Scrydantic encodes them, and must make a JSON
+  /// The arguments are encoded as schemacpp encodes them, and must make a JSON
   /// object. The result is decoded from the call's structured content, or else
   /// from its one text block read as JSON; a `std::string` result is the text
   /// itself when it is not a JSON string. Structured content of the form
@@ -678,12 +678,12 @@ public:
   /// that is not an object, is read as the value when the type does not take
   /// the wrapper itself. A tool's own failure is Fault::tool with the tool's
   /// text, and a result that does not decode is Fault::mismatch.
-  /// @tparam T The result's type: one Scrydantic decodes, mcp::Content for the
+  /// @tparam T The result's type: one schemacpp decodes, mcp::Content for the
   /// blocks themselves, or void to ignore the result.
   template <typename T, typename Arguments>
   Reply<T> call(const std::string_view name, const Arguments& arguments,
                 const CallOptions& options = {}) {
-    scrydantic::Result<scrydantic::Json> encoded = scrydantic::encode(arguments);
+    schemacpp::Result<schemacpp::Json> encoded = schemacpp::encode(arguments);
     if (!encoded) {
       return std::unexpected(detail::unsendable(encoded.error()));
     }
@@ -699,17 +699,17 @@ public:
     } else if constexpr (std::is_same_v<T, Content>) {
       return std::move(result->content);
     } else {
-      const Reply<scrydantic::Json> source =
+      const Reply<schemacpp::Json> source =
           detail::typed_source(*result, std::is_same_v<T, std::string>);
       if (!source) {
         return std::unexpected(source.error());
       }
-      scrydantic::Result<T> value = scrydantic::decode<T>(*source);
+      schemacpp::Result<T> value = schemacpp::decode<T>(*source);
       if (!value) {
         // The value may be wrapped, when the type did not take the wrapper.
-        if (const std::optional<scrydantic::Json> wrapped =
+        if (const std::optional<schemacpp::Json> wrapped =
                 detail::wrapped_result(*result)) {
-          if (scrydantic::Result<T> inner = scrydantic::decode<T>(*wrapped)) {
+          if (schemacpp::Result<T> inner = schemacpp::decode<T>(*wrapped)) {
             return std::move(*inner);
           }
         }
@@ -733,9 +733,9 @@ public:
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
   Reply<typename[:detail::call_value_of(Function):]>
-  call(const scrydantic::arguments_t<Function, Context, Binding>& arguments,
+  call(const schemacpp::arguments_t<Function, Context, Binding>& arguments,
        const CallOptions& options = {}) {
     if constexpr (detail::is_toolbox_member(Function)) {
       // A member is described with its toolbox, as the server binds it.
@@ -745,12 +745,12 @@ public:
         return std::unexpected(ClientError{.fault = Fault::protocol});
       } else {
         static constexpr auto described =
-            scrydantic::describe<typename[:std::meta::parent_of(Function):], Context>();
+            schemacpp::describe<typename[:std::meta::parent_of(Function):], Context>();
         return call<typename[:detail::call_value_of(Function):]>(
             described[detail::tool_position(Function)].name, arguments, options);
       }
     } else {
-      static constexpr auto described = scrydantic::describe<Function, Context>();
+      static constexpr auto described = schemacpp::describe<Function, Context>();
       return call<typename[:detail::call_value_of(Function):]>(described[0].name,
                                                                arguments, options);
     }
@@ -770,10 +770,10 @@ public:
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function, std::same_as<CallOptions>... Options,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
     requires(
         sizeof...(Options) <= 1 &&
-        detail::call_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+        detail::call_leaves_out<schemacpp::arguments_t<Function, Context, Binding>>(
             Function))
   Reply<typename[:detail::call_value_of(Function):]> call(const Options&... options) {
     return call<Function, Binding>({}, options...);
@@ -781,10 +781,10 @@ public:
 
   // A tool that requires an argument, without its arguments.
   template <std::meta::info Function, std::same_as<CallOptions>... Options,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
     requires(sizeof...(Options) <= 1 &&
              !detail::call_leaves_out<
-                 scrydantic::arguments_t<Function, Context, Binding>>(Function))
+                 schemacpp::arguments_t<Function, Context, Binding>>(Function))
   Reply<typename[:detail::call_value_of(Function):]> call(const Options&...) =
       delete ("call<^^f>() leaves out the arguments of a tool that requires none; "
               "this tool requires an argument, so give them: call<^^f>({...})");
@@ -841,11 +841,11 @@ public:
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
   Reply<typename[:detail::read_value_of(Function):]>
-  read(const scrydantic::arguments_t<Function, Context, Binding>& arguments,
+  read(const schemacpp::arguments_t<Function, Context, Binding>& arguments,
        const CallOptions& options = {}) {
-    using Arguments = scrydantic::arguments_t<Function, Context, Binding>;
+    using Arguments = schemacpp::arguments_t<Function, Context, Binding>;
     static_assert(detail::read_problem<Arguments>(Function).empty(),
                   detail::read_problem<Arguments>(Function));
     Reply<std::string> uri = uri_of<Function>(arguments);
@@ -866,10 +866,10 @@ public:
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function, std::same_as<CallOptions>... Options,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
     requires(
         sizeof...(Options) <= 1 &&
-        detail::read_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+        detail::read_leaves_out<schemacpp::arguments_t<Function, Context, Binding>>(
             Function))
   Reply<typename[:detail::read_value_of(Function):]> read(const Options&... options) {
     return read<Function, Binding>({}, options...);
@@ -877,10 +877,10 @@ public:
 
   // A resource that requires an argument, without its arguments.
   template <std::meta::info Function, std::same_as<CallOptions>... Options,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
     requires(sizeof...(Options) <= 1 &&
              !detail::read_leaves_out<
-                 scrydantic::arguments_t<Function, Context, Binding>>(Function))
+                 schemacpp::arguments_t<Function, Context, Binding>>(Function))
   Reply<typename[:detail::read_value_of(Function):]> read(const Options&...) =
       delete ("read<^^f>() leaves out the arguments of a resource that requires none; "
               "this resource requires an argument, such as a variable of its URI, so "
@@ -959,12 +959,12 @@ public:
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
   Reply<Subscription>
-  subscribe(const scrydantic::arguments_t<Function, Context, Binding>& arguments,
+  subscribe(const schemacpp::arguments_t<Function, Context, Binding>& arguments,
             ResourceUpdated updated, SubscriptionEnded ended,
             const CallOptions& options = {}) {
-    using Arguments = scrydantic::arguments_t<Function, Context, Binding>;
+    using Arguments = schemacpp::arguments_t<Function, Context, Binding>;
     static_assert(detail::subscribe_problem<Arguments>(Function).empty(),
                   detail::subscribe_problem<Arguments>(Function));
     Reply<std::string> uri = uri_of<Function>(arguments);
@@ -978,9 +978,9 @@ public:
   /// Subscribes to the updates of a resource by its declaration, as above,
   /// without being told when the subscription ends.
   template <std::meta::info Function,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
   Reply<Subscription>
-  subscribe(const scrydantic::arguments_t<Function, Context, Binding>& arguments,
+  subscribe(const schemacpp::arguments_t<Function, Context, Binding>& arguments,
             ResourceUpdated updated, const CallOptions& options = {}) {
     return subscribe<Function, Binding>(arguments, std::move(updated), {}, options);
   }
@@ -992,9 +992,9 @@ public:
   // The handlers' types are deduced, so that `{}` before a handler is the
   // arguments, and `{}` after one the options.
   template <std::meta::info Function,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
     requires(
-        detail::read_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+        detail::read_leaves_out<schemacpp::arguments_t<Function, Context, Binding>>(
             Function))
   Reply<Subscription> subscribe(std::convertible_to<ResourceUpdated> auto&& updated,
                                 std::convertible_to<SubscriptionEnded> auto&& ended,
@@ -1007,9 +1007,9 @@ public:
   /// Subscribes to the updates of a resource by its declaration without
   /// arguments, as above, without being told when the subscription ends.
   template <std::meta::info Function,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
     requires(
-        detail::read_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+        detail::read_leaves_out<schemacpp::arguments_t<Function, Context, Binding>>(
             Function))
   Reply<Subscription> subscribe(ResourceUpdated updated,
                                 const CallOptions& options = {}) {
@@ -1019,9 +1019,9 @@ public:
   // A resource that requires an argument, without its arguments.
   template <std::meta::info Function, typename Handler, typename... Rest>
     requires(std::convertible_to<const Handler&, ResourceUpdated> &&
-             !detail::read_leaves_out<scrydantic::arguments_t<
+             !detail::read_leaves_out<schemacpp::arguments_t<
                  Function, Context,
-                 typename[:scrydantic::binding_of(Function, ^^Context):]>>(Function))
+                 typename[:schemacpp::binding_of(Function, ^^Context):]>>(Function))
   Reply<Subscription> subscribe(const Handler&, const Rest&...) =
       delete ("subscribe<^^f>(updated) leaves out the arguments of a resource that "
               "requires none; this resource requires an argument, such as a variable "
@@ -1057,16 +1057,16 @@ public:
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
   Reply<PromptResult>
-  prompt(const scrydantic::arguments_t<Function, Context, Binding>& arguments,
+  prompt(const schemacpp::arguments_t<Function, Context, Binding>& arguments,
          const CallOptions& options = {}) {
     static_assert(detail::carries(Function, ^^mcp::prompt),
                   "prompt<^^f>() renders a function that carries mcp::prompt");
     static constexpr std::string_view name = detail::name_or(
         detail::carried(Function, mcp::prompt{.description = ""}).name.view(),
         Function);
-    scrydantic::Result<scrydantic::Json> encoded = scrydantic::encode(arguments);
+    schemacpp::Result<schemacpp::Json> encoded = schemacpp::encode(arguments);
     if (!encoded) {
       return std::unexpected(detail::unsendable(encoded.error()));
     }
@@ -1088,10 +1088,10 @@ public:
   /// @tparam Binding Leave defaulted: the function as the calling translation
   /// unit declares it.
   template <std::meta::info Function, std::same_as<CallOptions>... Options,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
     requires(
         sizeof...(Options) <= 1 &&
-        detail::prompt_leaves_out<scrydantic::arguments_t<Function, Context, Binding>>(
+        detail::prompt_leaves_out<schemacpp::arguments_t<Function, Context, Binding>>(
             Function))
   Reply<PromptResult> prompt(const Options&... options) {
     return prompt<Function, Binding>({}, options...);
@@ -1099,10 +1099,10 @@ public:
 
   // A prompt that requires an argument, without its arguments.
   template <std::meta::info Function, std::same_as<CallOptions>... Options,
-            typename Binding = typename[:scrydantic::binding_of(Function, ^^Context):]>
+            typename Binding = typename[:schemacpp::binding_of(Function, ^^Context):]>
     requires(sizeof...(Options) <= 1 &&
              !detail::prompt_leaves_out<
-                 scrydantic::arguments_t<Function, Context, Binding>>(Function))
+                 schemacpp::arguments_t<Function, Context, Binding>>(Function))
   Reply<PromptResult> prompt(const Options&...) =
       delete ("prompt<^^f>() leaves out the arguments of a prompt that requires none; "
               "this prompt requires an argument, so give them: prompt<^^f>({...})");
@@ -1141,7 +1141,7 @@ private:
   static Reply<std::string> uri_of(const Arguments& arguments) {
     static constexpr mcp::resource annotation =
         detail::carried(Function, mcp::resource{.uri = ""});
-    scrydantic::Result<scrydantic::Json> encoded = scrydantic::encode(arguments);
+    schemacpp::Result<schemacpp::Json> encoded = schemacpp::encode(arguments);
     if (!encoded) {
       return std::unexpected(detail::unsendable(encoded.error()));
     }

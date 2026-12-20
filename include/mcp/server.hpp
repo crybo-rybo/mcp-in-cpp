@@ -22,7 +22,7 @@
 #include <meta>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -66,12 +66,12 @@ consteval bool returns_content(const std::meta::info function) {
 
 // Whether a function carries mcp::tool, by its annotations alone.
 consteval bool is_tool(const std::meta::info function) {
-  return std::ranges::any_of(
-      std::meta::annotations_of(function), [](const std::meta::info note) {
-        const std::meta::info type = std::meta::type_of(note);
-        return std::meta::has_template_arguments(type) &&
-               std::meta::template_of(type) == ^^scrydantic::tool;
-      });
+  return std::ranges::any_of(std::meta::annotations_of(function),
+                             [](const std::meta::info note) {
+                               const std::meta::info type = std::meta::type_of(note);
+                               return std::meta::has_template_arguments(type) &&
+                                      std::meta::template_of(type) == ^^schemacpp::tool;
+                             });
 }
 
 // The functions of `entity` that carry `annotation`: those of a namespace or a
@@ -82,13 +82,13 @@ consteval std::vector<std::meta::info> carrying(const std::meta::info entity,
   const std::meta::info scope =
       std::meta::is_namespace(entity) ? entity : toolbox_class(entity);
   if (scope != std::meta::info{}) {
-    return scrydantic::annotated_functions_of(scope, annotation);
+    return schemacpp::annotated_functions_of(scope, annotation);
   }
   if (!std::meta::is_function(entity)) {
     return {};
   }
   const bool carries =
-      annotation == ^^scrydantic::tool
+      annotation == ^^schemacpp::tool
           ? is_tool(entity)
           : !std::meta::annotations_of_with_type(entity, annotation).empty();
   return carries ? std::vector<std::meta::info>{entity}
@@ -98,7 +98,7 @@ consteval std::vector<std::meta::info> carrying(const std::meta::info entity,
 // Whether binding `entity` has tools to bind: a namespace or a toolbox class
 // that declares any, or a tool function.
 consteval bool has_tools(const std::meta::info entity) {
-  return !carrying(entity, ^^scrydantic::tool).empty();
+  return !carrying(entity, ^^schemacpp::tool).empty();
 }
 
 // Whether any function that add<Entity>() binds takes an mcp::Logger.
@@ -107,10 +107,9 @@ consteval bool takes_logger(const std::meta::info entity) {
   const std::meta::info scope =
       std::meta::is_namespace(entity) ? entity : toolbox_class(entity);
   if (scope != std::meta::info{}) {
-    for (const std::meta::info annotation :
-         {^^scrydantic::tool, ^^resource, ^^prompt}) {
+    for (const std::meta::info annotation : {^^schemacpp::tool, ^^resource, ^^prompt}) {
       for (const std::meta::info function :
-           scrydantic::annotated_functions_of(scope, annotation)) {
+           schemacpp::annotated_functions_of(scope, annotation)) {
         functions.push_back(function);
       }
     }
@@ -139,7 +138,7 @@ struct tool_facts {
 // namespace, a toolbox class, or one function.
 consteval std::vector<tool_facts> facts_of(const std::meta::info entity) {
   std::vector<tool_facts> facts;
-  for (const std::meta::info function : carrying(entity, ^^scrydantic::tool)) {
+  for (const std::meta::info function : carrying(entity, ^^schemacpp::tool)) {
     const std::vector<std::meta::info> infos =
         std::meta::annotations_of_with_type(function, ^^tool_info);
     facts.push_back({.content = returns_content(function),
@@ -173,7 +172,7 @@ consteval std::string_view tool_info_diagnostic(const std::meta::info entity) {
 // parameter of a tool, as a message that names the tool; empty when it does
 // not.
 consteval std::string_view tool_completes_diagnostic(const std::meta::info entity) {
-  for (const std::meta::info function : carrying(entity, ^^scrydantic::tool)) {
+  for (const std::meta::info function : carrying(entity, ^^schemacpp::tool)) {
     const bool completes = std::ranges::any_of(
         std::meta::parameters_of(function), [](const std::meta::info parameter) {
           return !completes_of(parameter).empty();
@@ -198,10 +197,10 @@ template <typename Toolbox> consteval std::string_view toolbox_diagnostic() {
   if (toolbox == std::meta::info{}) {
     reason = "is not a complete class";
   } else if (std::ranges::all_of(
-                 std::initializer_list<std::meta::info>{^^scrydantic::tool, ^^resource,
+                 std::initializer_list<std::meta::info>{^^schemacpp::tool, ^^resource,
                                                         ^^prompt},
                  [toolbox](const std::meta::info annotation) {
-                   return scrydantic::annotated_functions_of(toolbox, annotation)
+                   return schemacpp::annotated_functions_of(toolbox, annotation)
                        .empty();
                  })) {
     reason = "declares no member function that carries mcp::tool, mcp::resource or "
@@ -251,7 +250,7 @@ public:
   /// Adds the tools, resources and prompts of a namespace, each in declaration
   /// order, or one function that is any of them.
   ///
-  /// A tool carries mcp::tool and follows the rules of scrydantic::bind(), with
+  /// A tool carries mcp::tool and follows the rules of schemacpp::bind(), with
   /// mcp::Context as the call context; mcp::tool_info beside it gives it a
   /// title and hints. A resource carries mcp::resource and a
   /// prompt mcp::prompt; their parameters follow the same rules, and
@@ -262,7 +261,7 @@ public:
   /// @param options What tool argument decoding accepts beyond strict rules;
   /// strict by default.
   template <std::meta::info Entity, typename Tools = typename
-            [:scrydantic::tools_of(Entity, ^^Context):], typename Resources = typename
+            [:schemacpp::tools_of(Entity, ^^Context):], typename Resources = typename
             [:detail::entries_of(Entity, ^^resource):], typename Prompts = typename
             [:detail::entries_of(Entity, ^^prompt):]>
   Server& add(const DecodeOptions& options = {}) {
@@ -279,7 +278,7 @@ public:
         if constexpr (detail::has_tools(Entity)) {
           static constexpr std::span<const detail::tool_facts> facts =
               std::define_static_array(detail::facts_of(Entity));
-          add_bound(scrydantic::bind<Entity, Context, Tools>(options), facts);
+          add_bound(schemacpp::bind<Entity, Context, Tools>(options), facts);
         }
         add(detail::bind_resources(Resources{}));
         add(detail::bind_prompts(Prompts{}));
@@ -292,7 +291,7 @@ public:
   /// shared object, each in declaration order. The object lives as long as the
   /// server does, and every call reaches it, so its members share its state.
   ///
-  /// The members follow the rules of add<Entity>(), and the rules Scrydantic's
+  /// The members follow the rules of add<Entity>(), and the rules schemacpp's
   /// bind() has for a toolbox: each is public and not `&&`-qualified, a member
   /// with an explicit object parameter is called on the object, a static one
   /// without it, and a `const` toolbox admits only const members. A class may
@@ -304,8 +303,8 @@ public:
   /// @param options What tool argument decoding accepts beyond strict rules;
   /// strict by default.
   template <typename Toolbox, typename Tools = typename
-            [:scrydantic::toolbox_tools_of(^^Toolbox, ^^Context):], typename Resources =
-                                                                        typename
+            [:schemacpp::toolbox_tools_of(^^Toolbox, ^^Context):], typename Resources =
+                                                                       typename
             [:detail::entries_of(^^Toolbox, ^^resource):], typename Prompts = typename
             [:detail::entries_of(^^Toolbox, ^^prompt):]>
   Server& add(std::shared_ptr<Toolbox> toolbox, const DecodeOptions& options = {}) {
@@ -324,7 +323,7 @@ public:
       if constexpr (detail::has_tools(^^Toolbox)) {
         static constexpr std::span<const detail::tool_facts> facts =
             std::define_static_array(detail::facts_of(^^Toolbox));
-        add_bound(scrydantic::bind<Context, Toolbox, Tools>(toolbox, options), facts);
+        add_bound(schemacpp::bind<Context, Toolbox, Tools>(toolbox, options), facts);
       }
       add(detail::bind_resources<Toolbox>(Resources{}, toolbox));
       add(detail::bind_prompts<Toolbox>(Prompts{}, toolbox));
@@ -333,14 +332,14 @@ public:
   }
 
   /// Adds a tool that is already bound, such as one built by
-  /// scrydantic::make_tool(). Its result is a value, never mcp::Content, and
+  /// schemacpp::make_tool(). Its result is a value, never mcp::Content, and
   /// annotate() gives it a title and hints.
-  Server& add(scrydantic::BoundTool<Context> tool);
+  Server& add(schemacpp::BoundTool<Context> tool);
 
   /// Adds tools that are already bound, such as ones built by hand around
-  /// scrydantic::make_tool() or scrydantic::bind_handler(). Their results are
+  /// schemacpp::make_tool() or schemacpp::bind_handler(). Their results are
   /// values, never mcp::Content, and annotate() gives them a title and hints.
-  Server& add(std::vector<scrydantic::BoundTool<Context>> tools);
+  Server& add(std::vector<schemacpp::BoundTool<Context>> tools);
 
   /// Sets the title and hints of a tool added already, in place of what it had,
   /// whether from mcp::tool_info or an earlier call. A name that is no tool's
@@ -419,7 +418,7 @@ public:
   void resource_updated(std::string_view uri) const;
 
   /// The tools added so far, in the order they are listed to a client.
-  [[nodiscard]] std::span<const scrydantic::BoundTool<Context>> tools() const noexcept {
+  [[nodiscard]] std::span<const schemacpp::BoundTool<Context>> tools() const noexcept {
     return tools_.tools();
   }
 
@@ -438,7 +437,7 @@ private:
 
   // Adds bound tools. `facts` holds what reflection found of each, by position,
   // or is empty for tools bound by hand.
-  Server& add_bound(std::vector<scrydantic::BoundTool<Context>> tools,
+  Server& add_bound(std::vector<schemacpp::BoundTool<Context>> tools,
                     std::span<const detail::tool_facts> facts);
 
   // Makes status() fail with `message`, unless it fails already.
@@ -470,9 +469,9 @@ private:
   std::optional<std::string> instructions_{};
   std::chrono::milliseconds list_ttl_{0};
   Log log_;
-  scrydantic::ToolSet<Context> tools_{};
+  schemacpp::ToolSet<Context> tools_{};
   std::shared_ptr<detail::Registry> registry_;
-  std::optional<scrydantic::Error> problem_{};
+  std::optional<schemacpp::Error> problem_{};
   // The `tools` array of a tools/list result, as JSON text, for each era. The
   // legacy list leaves out an output schema that is not an object's.
   std::string modern_tool_list_{"[]"};
@@ -626,7 +625,7 @@ private:
                                                const Notify& notify,
                                                const std::stop_token& stop) const;
   // Hands the client's response to the call that waits for it.
-  void answered(const std::string& id, const scrydantic::JsonView& response) const;
+  void answered(const std::string& id, const schemacpp::JsonView& response) const;
 
   const Server* server_;
   // The position in legacy_protocol_versions of the revision an `initialize`

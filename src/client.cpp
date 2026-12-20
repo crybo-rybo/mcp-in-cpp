@@ -26,7 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <set>
 #include <span>
 #include <stop_token>
@@ -51,9 +51,9 @@ using jsonrpc::notification_message;
 using jsonrpc::request_message;
 using jsonrpc::result_message;
 
-using scrydantic::Json;
-using scrydantic::JsonKind;
-using scrydantic::JsonView;
+using schemacpp::Json;
+using schemacpp::JsonKind;
+using schemacpp::JsonView;
 
 using Clock = std::chrono::steady_clock;
 
@@ -646,7 +646,7 @@ namespace {
           method.has_value() ? request.find("params") : std::nullopt;
       if (!method.has_value() || (params.has_value() && !is_object(params))) {
         return std::unexpected(
-            malformed_input(join({"inputRequests[", scrydantic::escape_json_string(key),
+            malformed_input(join({"inputRequests[", schemacpp::escape_json_string(key),
                                   "] needs a method and params that are an object"})));
       }
       inputs.questions.push_back(Question{
@@ -775,7 +775,7 @@ Client::State::start(const std::string_view method, Params params,
   if (revision.modern || call.progress) {
     params.meta = std::move(meta);
   }
-  const scrydantic::Result<Json> encoded = scrydantic::encode_verbatim(params);
+  const schemacpp::Result<Json> encoded = schemacpp::encode_verbatim(params);
   if (!encoded) {
     return std::unexpected(fault(Fault::protocol, join({"the request cannot be sent: ",
                                                         encoded.error().message})));
@@ -906,7 +906,7 @@ void Client::State::give_up(const std::uint64_t id, const std::string_view metho
   if (told || method == "initialize" || method == "server/discover") {
     return;
   }
-  const scrydantic::Result<Json> params = scrydantic::encode(
+  const schemacpp::Result<Json> params = schemacpp::encode(
       wire::CancelledParams{.reason = std::string{reason}, .request_id = id});
   if (params) {
     post(notification_message("notifications/cancelled", params->text),
@@ -1025,7 +1025,7 @@ Reply<Json> Client::State::answer_round(const Inputs& inputs,
     if (responses.size() > 1) {
       responses += ',';
     }
-    responses += scrydantic::escape_json_string(question.key);
+    responses += schemacpp::escape_json_string(question.key);
     responses += ':';
     responses += *answered;
   }
@@ -1143,7 +1143,7 @@ void Client::State::shutdown() {
 }
 
 void Client::State::message(const std::string_view text) {
-  const scrydantic::Result<JsonView> document = JsonView::parse(text);
+  const schemacpp::Result<JsonView> document = JsonView::parse(text);
   if (!document || document->kind() != JsonKind::object) {
     // Nothing in it says which call it concerns, so none fails for it.
     return;
@@ -1223,8 +1223,8 @@ void Client::State::notified(const JsonView& document, const std::string_view me
 }
 
 struct[[
-  = scrydantic::rename_all{scrydantic::camel_case}, = scrydantic::ignore_unknown,
-  = scrydantic::skip_null, = scrydantic::default_on_error
+  = schemacpp::rename_all{schemacpp::camel_case}, = schemacpp::ignore_unknown,
+  = schemacpp::skip_null, = schemacpp::default_on_error
 ]] ProgressNotification {
   std::uint64_t progress_token;
   double progress;
@@ -1234,9 +1234,9 @@ struct[[
 
 void Client::State::progressed(const JsonView& document) {
   const std::optional<JsonView> params = document.find("params");
-  const scrydantic::Result<ProgressNotification> note =
-      params.has_value() ? scrydantic::decode<ProgressNotification>(*params)
-                         : std::unexpected(scrydantic::Error{});
+  const schemacpp::Result<ProgressNotification> note =
+      params.has_value() ? schemacpp::decode<ProgressNotification>(*params)
+                         : std::unexpected(schemacpp::Error{});
   if (!note) {
     return;
   }
@@ -1484,7 +1484,7 @@ Client::State::Judgment Client::State::judge_discover(const Reply<Response>& ans
     }
     // A modern server. Only a version it lacks is worth another try.
     if (error.code == wire::unsupported_protocol_version && error.data.has_value()) {
-      const scrydantic::Result<JsonView> data = JsonView::parse(*error.data);
+      const schemacpp::Result<JsonView> data = JsonView::parse(*error.data);
       const Versions supported =
           data && is_object(*data) ? versions_in(data->find("supported")) : Versions{};
       if (supported.modern.has_value() && !retried) {
@@ -1701,8 +1701,8 @@ namespace {
 }
 
 struct[[
-  = scrydantic::rename_all{scrydantic::camel_case}, = scrydantic::ignore_unknown,
-  = scrydantic::skip_null, = scrydantic::default_on_error
+  = schemacpp::rename_all{schemacpp::camel_case}, = schemacpp::ignore_unknown,
+  = schemacpp::skip_null, = schemacpp::default_on_error
 ]] ToolEntry {
   std::string name;
   std::string title{};
@@ -1722,10 +1722,10 @@ struct[[
   }
   for (std::size_t index = 0; index < list->size(); ++index) {
     const JsonView entry = *list->at(index);
-    const scrydantic::Result<ToolEntry> decoded =
+    const schemacpp::Result<ToolEntry> decoded =
         entry.kind() == JsonKind::object && is_object(entry.find("inputSchema"))
-            ? scrydantic::decode<ToolEntry>(entry)
-            : std::unexpected(scrydantic::Error{});
+            ? schemacpp::decode<ToolEntry>(entry)
+            : std::unexpected(schemacpp::Error{});
     if (!decoded) {
       return std::unexpected(
           fault(Fault::protocol,
@@ -1748,7 +1748,7 @@ struct[[
     return std::unexpected(
         fault(Fault::protocol, "the server's tool result has no content array"));
   }
-  scrydantic::Result<Content> blocks = scrydantic::decode<Content>(*content);
+  schemacpp::Result<Content> blocks = schemacpp::decode<Content>(*content);
   if (!blocks) {
     return std::unexpected(
         fault(Fault::protocol,
@@ -1776,8 +1776,8 @@ struct[[
 }
 
 struct[[
-  = scrydantic::rename_all{scrydantic::camel_case}, = scrydantic::ignore_unknown,
-  = scrydantic::skip_null, = scrydantic::default_on_error
+  = schemacpp::rename_all{schemacpp::camel_case}, = schemacpp::ignore_unknown,
+  = schemacpp::skip_null, = schemacpp::default_on_error
 ]] ToolHints {
   std::string title{};
   std::optional<bool> read_only_hint;
@@ -1793,8 +1793,7 @@ ToolInfo Tool::info() const {
   if (!annotations.has_value()) {
     return info;
   }
-  const scrydantic::Result<ToolHints> hints =
-      scrydantic::decode<ToolHints>(*annotations);
+  const schemacpp::Result<ToolHints> hints = schemacpp::decode<ToolHints>(*annotations);
   if (!hints) {
     return info;
   }
@@ -1809,7 +1808,7 @@ ToolInfo Tool::info() const {
 }
 
 bool ServerInfo::has(const std::string_view capability) const {
-  const scrydantic::Result<JsonView> parsed = JsonView::parse(capabilities);
+  const schemacpp::Result<JsonView> parsed = JsonView::parse(capabilities);
   if (!parsed) {
     return false;
   }
@@ -1906,14 +1905,14 @@ Reply<ToolResult> Client::call_tool_text(const std::string_view name,
   if (state_ == nullptr) {
     return std::unexpected(moved_from());
   }
-  const scrydantic::Result<JsonView> parsed = JsonView::parse(arguments);
+  const schemacpp::Result<JsonView> parsed = JsonView::parse(arguments);
   if (!parsed || parsed->kind() != JsonKind::object) {
     return std::unexpected(
         fault(Fault::protocol, "the arguments of a tool call must be a JSON object"));
   }
   // The arguments go as the caller wrote them, on one line.
   const std::string compacted =
-      scrydantic::compact_json(arguments).value_or(parsed->to_json().text);
+      schemacpp::compact_json(arguments).value_or(parsed->to_json().text);
   for (bool retried = false;; retried = true) {
     const std::optional<std::vector<HttpHeader>> headers =
         state_->routed(name, compacted);
@@ -1950,7 +1949,7 @@ Reply<ToolResult> Client::call_tool_text(const std::string_view name,
 
 namespace detail {
 
-ClientError unsendable(const scrydantic::Error& error) {
+ClientError unsendable(const schemacpp::Error& error) {
   return fault(Fault::protocol,
                join({"the arguments cannot be sent as JSON: ", error.message}));
 }
@@ -1973,7 +1972,7 @@ std::optional<Json> wrapped_result(const ToolResult& result) {
     return std::nullopt;
   }
   const std::string& text = result.structured_content->text;
-  const scrydantic::Result<JsonView> wrapper = JsonView::parse(text);
+  const schemacpp::Result<JsonView> wrapper = JsonView::parse(text);
   if (!wrapper || wrapper->kind() != JsonKind::object || wrapper->size() != 1) {
     return std::nullopt;
   }
@@ -1984,7 +1983,7 @@ std::optional<Json> wrapped_result(const ToolResult& result) {
   return Json{.text = std::string{value->source()}};
 }
 
-ClientError mismatched(const scrydantic::Error& error) {
+ClientError mismatched(const schemacpp::Error& error) {
   return fault(Fault::mismatch,
                join({"the result does not fit the type: ", error.message}));
 }
@@ -2003,12 +2002,12 @@ Reply<Json> typed_source(const ToolResult& result, const bool text) {
   }
   if (text) {
     // A string tool's text is the string itself, unless it is spelled as JSON.
-    const scrydantic::Result<JsonView> spelled = JsonView::parse(block->text);
+    const schemacpp::Result<JsonView> spelled = JsonView::parse(block->text);
     return spelled && spelled->kind() == JsonKind::string
                ? Json{.text = block->text}
-               : Json{.text = scrydantic::escape_json_string(block->text)};
+               : Json{.text = schemacpp::escape_json_string(block->text)};
   }
-  if (!scrydantic::is_valid_json(block->text)) {
+  if (!schemacpp::is_valid_json(block->text)) {
     return std::unexpected(fault(Fault::mismatch, "the result's text is not JSON"));
   }
   return Json{.text = block->text};
@@ -2267,7 +2266,7 @@ constexpr std::chrono::milliseconds unsubscribe_patience{std::chrono::seconds{5}
           .message = join({"the server does not watch ", uri,
                            ": its acknowledgment of the subscription leaves it out"}),
           .data = Json{
-              .text = join({R"({"uri":)", scrydantic::escape_json_string(uri), "}"})}};
+              .text = join({R"({"uri":)", schemacpp::escape_json_string(uri), "}"})}};
 }
 
 } // namespace
@@ -2505,7 +2504,7 @@ std::thread Hub::detach() {
 } // namespace detail
 
 bool Client::State::subscribable() const {
-  const scrydantic::Result<JsonView> parsed = JsonView::parse(info.capabilities);
+  const schemacpp::Result<JsonView> parsed = JsonView::parse(info.capabilities);
   if (!parsed || parsed->kind() != JsonKind::object) {
     return false;
   }

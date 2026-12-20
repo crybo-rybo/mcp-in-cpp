@@ -13,7 +13,7 @@
 #include <meta>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -169,10 +169,10 @@ std::string read_result(const std::string_view id, const std::string_view conten
 } // namespace
 
 // The rules a member must follow, as the static_assert of Server::add reports
-// them for a resource or a prompt: Scrydantic's, under Server::add's name.
+// them for a resource or a prompt: schemacpp's, under Server::add's name.
 template <std::meta::info Function, typename Object = void>
 consteval std::string_view member_diagnostic() {
-  return scrydantic::member_call_diagnostic<Function, Object>("mcp::Server::add");
+  return schemacpp::member_call_diagnostic<Function, Object>("mcp::Server::add");
 }
 
 static_assert(member_diagnostic<^^stock::Rejected::moved, stock::Rejected>() ==
@@ -189,7 +189,7 @@ static_assert(member_diagnostic<^^stock::Rejected::taken, stock::Rejected>() ==
               "lvalue object cannot call it");
 static_assert(
     member_diagnostic<
-        scrydantic::annotated_functions_of(^^stock::Rejected, ^^mcp::resource).back(),
+        schemacpp::annotated_functions_of(^^stock::Rejected, ^^mcp::resource).back(),
         stock::Rejected>() ==
     "mcp::Server::add<^^stock::Rejected::hidden>(): stock::Rejected::hidden is not "
     "a public member function");

@@ -1,6 +1,6 @@
 # mcp-in-cpp: an MCP server and client library for C++26, in which static
 # reflection turns annotated functions into tools, resources, and prompts.
-# Scrydantic supplies the schemas, the strict decoding, and the binding; this
+# schemacpp supplies the schemas, the strict decoding, and the binding; this
 # library supplies the protocol.
 cmake_minimum_required(VERSION 3.30)
 
@@ -21,7 +21,7 @@ option(MCP_INSTALL "Generate the install rules" ON)
 set(MCP_SANITIZER "none" CACHE STRING "Sanitizer mode: none, address-undefined, or thread")
 set_property(CACHE MCP_SANITIZER PROPERTY STRINGS none address-undefined thread)
 
-# C++26 reflection (P2996), which only GCC 16 compiles. Scrydantic states the
+# C++26 reflection (P2996), which only GCC 16 compiles. schemacpp states the
 # same floor.
 if(
   NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
@@ -36,19 +36,19 @@ if(
   )
 endif()
 
-# Scrydantic 0.8: an installed one if find_package() finds it, and otherwise
-# its 0.8.0 release, fetched and built here and installed beside this library.
-# Set FETCHCONTENT_SOURCE_DIR_SCRYDANTIC to build against a checkout instead.
+# schemacpp 0.10: an installed one if find_package() finds it, and otherwise
+# its 0.10.0 release, fetched and built here and installed beside this library.
+# Set FETCHCONTENT_SOURCE_DIR_SCHEMACPP to build against a checkout instead.
 include(FetchContent)
 FetchContent_Declare(
-  scrydantic
-  GIT_REPOSITORY https://github.com/crybo-rybo/scrydantic.git
-  GIT_TAG v0.8.0
+  schemacpp
+  GIT_REPOSITORY https://github.com/crybo-rybo/schemacpp.git
+  GIT_TAG v0.10.0
   GIT_SHALLOW TRUE
-  FIND_PACKAGE_ARGS 0.8
+  FIND_PACKAGE_ARGS 0.10
 )
-set(SCRYDANTIC_INSTALL ${MCP_INSTALL})
-FetchContent_MakeAvailable(scrydantic)
+set(SCHEMACPP_INSTALL ${MCP_INSTALL})
+FetchContent_MakeAvailable(schemacpp)
 
 # The flags of this project's own targets. No consumer sees them.
 add_library(mcp_project_options INTERFACE)
@@ -130,7 +130,7 @@ target_sources(
 target_include_directories(mcp PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(
   mcp
-  PUBLIC scrydantic::scrydantic
+  PUBLIC schemacpp::schemacpp
   PRIVATE "$<BUILD_INTERFACE:mcp_project_options>"
 )
 set_target_properties(
@@ -139,7 +139,7 @@ set_target_properties(
 )
 
 # A relocatable package: find_package(mcp-in-cpp) gives mcp::mcp, and finds
-# Scrydantic for it. <mcp/httplib.hpp> is installed too; it needs cpp-httplib
+# schemacpp for it. <mcp/httplib.hpp> is installed too; it needs cpp-httplib
 # only in a program that includes it.
 if(MCP_INSTALL)
   include(GNUInstallDirs)

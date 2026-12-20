@@ -14,7 +14,7 @@
 #include <mcp/httplib.hpp>
 #include <mcp/mcp.hpp>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -140,7 +140,7 @@ struct UserResponse {
                          "The message to show the user"}]] std::string message,
                      mcp::Elicitation ask) {
   mcp::Result<mcp::Answer<mcp::Json>> answer = ask.form(
-      message, mcp::Json{.text = std::string{scrydantic::schema_v<UserResponse>}});
+      message, mcp::Json{.text = std::string{schemacpp::schema_v<UserResponse>}});
   if (!answer) {
     return "Elicitation not supported or error: " + answer.error().model_message;
   }

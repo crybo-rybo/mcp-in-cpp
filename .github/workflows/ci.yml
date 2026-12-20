@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: scripts/format.sh
-  # The official GCC image, pinned by digest: the same one Scrydantic's CI
+  # The official GCC image, pinned by digest: the same one schemacpp's CI
   # builds in. GitHub's runners have no GCC 16 of their own.
   test:
     name: test (${{ matrix.preset }})

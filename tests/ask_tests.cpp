@@ -9,7 +9,7 @@
 #include <mcp/mcp.hpp>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <semaphore>
 #include <string>
 #include <string_view>
@@ -118,12 +118,12 @@ std::string call(const std::string_view id, const std::string_view name,
 std::string result_member(const std::optional<std::string>& response,
                           const std::string_view key) {
   REQUIRE(response.has_value());
-  const scrydantic::Result<scrydantic::JsonView> document =
-      scrydantic::JsonView::parse(*response);
+  const schemacpp::Result<schemacpp::JsonView> document =
+      schemacpp::JsonView::parse(*response);
   REQUIRE(document);
-  const std::optional<scrydantic::JsonView> result = document->find("result");
+  const std::optional<schemacpp::JsonView> result = document->find("result");
   REQUIRE(result.has_value());
-  const std::optional<scrydantic::JsonView> member = result->find(key);
+  const std::optional<schemacpp::JsonView> member = result->find(key);
   return member.has_value() ? member->to_json().text : std::string{};
 }
 

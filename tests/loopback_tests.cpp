@@ -222,7 +222,7 @@ TEST_CASE("the tools are listed with the server's own schemas") {
     REQUIRE(tools->size() == server.tools().size());
     for (std::size_t index = 0; index < tools->size(); ++index) {
       const mcp::Tool& tool = (*tools)[index];
-      const scrydantic::BoundTool<mcp::Context>& bound = server.tools()[index];
+      const schemacpp::BoundTool<mcp::Context>& bound = server.tools()[index];
       INFO(tool.name);
       CHECK(tool.name == bound.name);
       CHECK(tool.description == bound.description);

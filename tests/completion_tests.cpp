@@ -295,7 +295,7 @@ template <std::meta::info Function,
           typename Object = void>
 consteval std::string_view diagnostic_of() {
   return mcp::detail::completion_diagnostic<
-      Function, Kind, scrydantic::arguments_t<Function, mcp::Context>, Object>();
+      Function, Kind, schemacpp::arguments_t<Function, mcp::Context>, Object>();
 }
 
 constexpr mcp::detail::completing resource = mcp::detail::completing::resource;
@@ -803,11 +803,11 @@ TEST_CASE("Server::completes naming what is not there makes the server fail") {
 
 TEST_CASE("a prompt or a resource bound by hand carries its providers") {
   const auto get = [](const mcp::Context& /*unused*/,
-                      const scrydantic::JsonView& /*unused*/)
+                      const schemacpp::JsonView& /*unused*/)
       -> mcp::Result<std::vector<mcp::PromptMessage>> { return {}; };
   const auto read = [](const mcp::Context& /*unused*/,
                        const std::string_view /*unused*/,
-                       const scrydantic::JsonView& /*unused*/)
+                       const schemacpp::JsonView& /*unused*/)
       -> mcp::Result<std::vector<mcp::ResourceContents>> { return {}; };
   const mcp::CompletionProvider echo =
       [](const mcp::Context& /*unused*/,

@@ -11,7 +11,7 @@
 #include <mcp/content.hpp>
 #include <mcp/http.hpp>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -21,8 +21,8 @@ namespace mcp::routing {
 namespace {
 
 using jsonrpc::join;
-using scrydantic::JsonKind;
-using scrydantic::JsonView;
+using schemacpp::JsonKind;
+using schemacpp::JsonView;
 using text::iequals;
 using text::is_tchar;
 
@@ -160,7 +160,7 @@ std::string header_value(const std::string_view value) {
 
 std::expected<std::vector<Param>, std::string>
 params_of(const std::string_view schema) {
-  const scrydantic::Result<JsonView> parsed = JsonView::parse(schema);
+  const schemacpp::Result<JsonView> parsed = JsonView::parse(schema);
   if (!parsed) {
     return std::unexpected(std::string{"the input schema is not JSON"});
   }
@@ -178,7 +178,7 @@ std::vector<HttpHeader> headers_for(const std::vector<Param>& params,
   if (params.empty()) {
     return headers;
   }
-  const scrydantic::Result<JsonView> parsed = JsonView::parse(arguments);
+  const schemacpp::Result<JsonView> parsed = JsonView::parse(arguments);
   if (!parsed) {
     return headers;
   }

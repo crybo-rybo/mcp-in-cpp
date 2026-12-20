@@ -7,35 +7,35 @@
 #include <mcp/client.hpp>
 #include <mcp/content.hpp>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <vector>
 
 namespace mcp::features {
 
 // The entries of one page of resources/list, added to `resources`.
-[[nodiscard]] Reply<void> read_resources(const scrydantic::JsonView& result,
+[[nodiscard]] Reply<void> read_resources(const schemacpp::JsonView& result,
                                          std::vector<Resource>& resources);
 
 // The entries of one page of resources/templates/list, added to `templates`.
-[[nodiscard]] Reply<void> read_templates(const scrydantic::JsonView& result,
+[[nodiscard]] Reply<void> read_templates(const schemacpp::JsonView& result,
                                          std::vector<ResourceTemplate>& templates);
 
 // The entries of one page of prompts/list, added to `prompts`.
-[[nodiscard]] Reply<void> read_prompts(const scrydantic::JsonView& result,
+[[nodiscard]] Reply<void> read_prompts(const schemacpp::JsonView& result,
                                        std::vector<Prompt>& prompts);
 
 // The contents of resources/read.
 [[nodiscard]] Reply<std::vector<ResourceContents>>
-read_contents(const scrydantic::JsonView& result);
+read_contents(const schemacpp::JsonView& result);
 
 // The result of prompts/get.
-[[nodiscard]] Reply<PromptResult> read_prompt(const scrydantic::JsonView& result);
+[[nodiscard]] Reply<PromptResult> read_prompt(const schemacpp::JsonView& result);
 
 // The result of completion/complete.
-[[nodiscard]] Reply<Completion> read_completion(const scrydantic::JsonView& result);
+[[nodiscard]] Reply<Completion> read_completion(const schemacpp::JsonView& result);
 
 // The message of notifications/message, from its params, or nothing when they
 // are not one.
-[[nodiscard]] std::optional<LogMessage> read_log(const scrydantic::JsonView& params);
+[[nodiscard]] std::optional<LogMessage> read_log(const schemacpp::JsonView& params);
 
 } // namespace mcp::features

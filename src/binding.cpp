@@ -6,7 +6,7 @@
 #include <mcp/binding.hpp>
 #include <mcp/content.hpp>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <span>
 #include <string>
 #include <string_view>
@@ -157,9 +157,9 @@ std::optional<std::string> match_uri_template(const std::string_view uri_templat
     if (object.size() > 1) {
       object += ',';
     }
-    object += scrydantic::escape_json_string(name);
+    object += schemacpp::escape_json_string(name);
     object += ':';
-    object += scrydantic::escape_json_string(value);
+    object += schemacpp::escape_json_string(value);
   }
   object += '}';
   return object;

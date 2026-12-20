@@ -21,7 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <set>
 #include <span>
 #include <stop_token>
@@ -37,8 +37,8 @@ namespace mcp {
 namespace {
 
 using jsonrpc::join;
-using scrydantic::JsonKind;
-using scrydantic::JsonView;
+using schemacpp::JsonKind;
+using schemacpp::JsonView;
 using text::iequals;
 using text::is_token;
 using text::istarts_with;
@@ -101,7 +101,7 @@ find_header(const std::span<const HttpHeader> headers, const std::string_view na
   if (id.empty()) {
     return false;
   }
-  const scrydantic::Result<JsonView> document = JsonView::parse(text);
+  const schemacpp::Result<JsonView> document = JsonView::parse(text);
   if (!document || document->find("method").has_value()) {
     return false;
   }
@@ -112,7 +112,7 @@ find_header(const std::span<const HttpHeader> headers, const std::string_view na
 // What a fault's message says of a body: the message of the JSON-RPC error it
 // holds, or its text when that is short printable ASCII.
 [[nodiscard]] std::string said_in(const std::string_view body) {
-  if (const scrydantic::Result<JsonView> document = JsonView::parse(body);
+  if (const schemacpp::Result<JsonView> document = JsonView::parse(body);
       document && document->kind() == JsonKind::object) {
     const std::optional<JsonView> error = document->find("error");
     const std::optional<JsonView> message =
@@ -136,7 +136,7 @@ find_header(const std::span<const HttpHeader> headers, const std::string_view na
   ClientError why =
       fault(Fault::unauthorized, "the server requires authorization (HTTP 401)");
   if (challenge.has_value()) {
-    why.data = scrydantic::Json{.text = scrydantic::escape_json_string(*challenge)};
+    why.data = schemacpp::Json{.text = schemacpp::escape_json_string(*challenge)};
   }
   return why;
 }
@@ -836,7 +836,7 @@ void HttpChannel::settle(Exchange& exchange, Receiver& receiver,
   // A JSON body is the response; that of an error status may be the request's
   // JSON-RPC error, such as one that names the versions a server supports.
   if (sent && !receiver.stream && !receiver.overflowed && (success || client_error) &&
-      scrydantic::is_valid_json(receiver.body)) {
+      schemacpp::is_valid_json(receiver.body)) {
     receiver.deliver(receiver.body);
   }
   if (id.empty() || receiver.answered) {
@@ -1009,7 +1009,7 @@ Reply<Client> connect(const std::string_view url, HttpClient& http,
     if (!is_token(header.name) || !header_safe(header.value)) {
       return std::unexpected(
           fault(Fault::protocol,
-                join({"the header ", scrydantic::escape_json_string(header.name),
+                join({"the header ", schemacpp::escape_json_string(header.name),
                       " cannot be sent: its name is not an HTTP token, or "
                       "its value has a line break"})));
     }

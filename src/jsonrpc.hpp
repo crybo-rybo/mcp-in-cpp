@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <string>
 #include <string_view>
 
@@ -27,7 +27,7 @@ join(const std::initializer_list<std::string_view> parts) {
 }
 
 // The envelopes are written by hand, with their members in sorted order as
-// Scrydantic writes an object's. `id` and `result` are JSON text already.
+// schemacpp writes an object's. `id` and `result` are JSON text already.
 [[nodiscard]] inline std::string result_message(const std::string_view id,
                                                 const std::string_view result) {
   return join({R"({"id":)", id, R"(,"jsonrpc":"2.0","result":)", result, "}"});
@@ -44,7 +44,7 @@ join(const std::initializer_list<std::string_view> parts) {
   if (!data.empty()) {
     text += join({R"(,"data":)", data});
   }
-  text += join({R"(,"message":)", scrydantic::escape_json_string(message), "}"});
+  text += join({R"(,"message":)", schemacpp::escape_json_string(message), "}"});
   if (!id.empty()) {
     text += join({R"(,"id":)", id});
   }
@@ -73,16 +73,16 @@ join(const std::initializer_list<std::string_view> parts) {
 // The code of the error a response carries, or nothing for a result.
 [[nodiscard]] inline std::optional<std::int64_t>
 error_code(const std::string_view response) {
-  const scrydantic::Result<scrydantic::JsonView> document =
-      scrydantic::JsonView::parse(response);
+  const schemacpp::Result<schemacpp::JsonView> document =
+      schemacpp::JsonView::parse(response);
   if (!document) {
     return std::nullopt;
   }
-  const std::optional<scrydantic::JsonView> error = document->find("error");
+  const std::optional<schemacpp::JsonView> error = document->find("error");
   if (!error.has_value()) {
     return std::nullopt;
   }
-  const std::optional<scrydantic::JsonView> code = error->find("code");
+  const std::optional<schemacpp::JsonView> code = error->find("code");
   return code.has_value() ? code->integer() : std::nullopt;
 }
 

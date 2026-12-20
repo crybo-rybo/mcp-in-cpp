@@ -14,7 +14,7 @@
 #include <mcp/content.hpp>
 #include <mcp/context.hpp>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -26,9 +26,9 @@ namespace {
 
 using jsonrpc::join;
 
-using scrydantic::Json;
-using scrydantic::JsonKind;
-using scrydantic::JsonView;
+using schemacpp::Json;
+using schemacpp::JsonKind;
+using schemacpp::JsonView;
 
 [[nodiscard]] ClientError fault(const Fault kind, std::string message) {
   return {
@@ -55,8 +55,8 @@ using scrydantic::JsonView;
 }
 
 struct[[
-  = scrydantic::rename_all{scrydantic::camel_case}, = scrydantic::ignore_unknown,
-  = scrydantic::skip_null, = scrydantic::default_on_error
+  = schemacpp::rename_all{schemacpp::camel_case}, = schemacpp::ignore_unknown,
+  = schemacpp::skip_null, = schemacpp::default_on_error
 ]] ResourceEntry {
   std::string uri;
   std::string name;
@@ -64,15 +64,15 @@ struct[[
   std::string description{};
   std::string mime_type{};
   // A size that is not a count of bytes says nothing, and is passed over.
-  [[= scrydantic::range{.min = 0}]] std::optional<std::int64_t> size;
+  [[= schemacpp::range{.min = 0}]] std::optional<std::int64_t> size;
   std::optional<Json> annotations;
   std::optional<Json> icons;
-  [[= scrydantic::name{"_meta"}]] std::optional<Json> meta;
+  [[= schemacpp::name{"_meta"}]] std::optional<Json> meta;
 };
 
 struct[[
-  = scrydantic::rename_all{scrydantic::camel_case}, = scrydantic::ignore_unknown,
-  = scrydantic::skip_null, = scrydantic::default_on_error
+  = schemacpp::rename_all{schemacpp::camel_case}, = schemacpp::ignore_unknown,
+  = schemacpp::skip_null, = schemacpp::default_on_error
 ]] ResourceTemplateEntry {
   std::string uri_template;
   std::string name;
@@ -81,10 +81,10 @@ struct[[
   std::string mime_type{};
   std::optional<Json> annotations;
   std::optional<Json> icons;
-  [[= scrydantic::name{"_meta"}]] std::optional<Json> meta;
+  [[= schemacpp::name{"_meta"}]] std::optional<Json> meta;
 };
 
-struct[[ = scrydantic::ignore_unknown, = scrydantic::default_on_error ]]
+struct[[ = schemacpp::ignore_unknown, = schemacpp::default_on_error ]]
     PromptArgumentEntry {
   std::string name;
   std::string title{};
@@ -92,18 +92,18 @@ struct[[ = scrydantic::ignore_unknown, = scrydantic::default_on_error ]]
   bool required{};
 };
 
-struct[[ = scrydantic::ignore_unknown, = scrydantic::skip_null ]] PromptEntry {
+struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] PromptEntry {
   std::string name;
-  [[= scrydantic::default_on_error]] std::string title{};
-  [[= scrydantic::default_on_error]] std::string description{};
+  [[= schemacpp::default_on_error]] std::string title{};
+  [[= schemacpp::default_on_error]] std::string description{};
   std::optional<std::vector<PromptArgumentEntry>> arguments;
   std::optional<Json> icons;
-  [[= scrydantic::name{"_meta"}]] std::optional<Json> meta;
+  [[= schemacpp::name{"_meta"}]] std::optional<Json> meta;
 };
 
-struct[[= scrydantic::ignore_unknown]] LogNotification {
+struct[[= schemacpp::ignore_unknown]] LogNotification {
   LogLevel level;
-  [[= scrydantic::default_on_error]] std::string logger{};
+  [[= schemacpp::default_on_error]] std::string logger{};
   Json data;
 };
 
@@ -144,8 +144,8 @@ Reply<void> read_resources(const JsonView& result, std::vector<Resource>& resour
   return each_entry(
       result, "resources", "resource",
       [&resources](const JsonView& entry, const std::size_t index) -> Reply<void> {
-        scrydantic::Result<ResourceEntry> decoded =
-            scrydantic::decode<ResourceEntry>(entry);
+        schemacpp::Result<ResourceEntry> decoded =
+            schemacpp::decode<ResourceEntry>(entry);
         if (!decoded) {
           return lacks("resource", index, "a uri and a name");
         }
@@ -167,8 +167,8 @@ Reply<void> read_templates(const JsonView& result,
   return each_entry(
       result, "resourceTemplates", "resource template",
       [&templates](const JsonView& entry, const std::size_t index) -> Reply<void> {
-        scrydantic::Result<ResourceTemplateEntry> decoded =
-            scrydantic::decode<ResourceTemplateEntry>(entry);
+        schemacpp::Result<ResourceTemplateEntry> decoded =
+            schemacpp::decode<ResourceTemplateEntry>(entry);
         if (!decoded) {
           return lacks("resource template", index, "a uriTemplate and a name");
         }
@@ -188,8 +188,7 @@ Reply<void> read_prompts(const JsonView& result, std::vector<Prompt>& prompts) {
   return each_entry(
       result, "prompts", "prompt",
       [&prompts](const JsonView& entry, const std::size_t index) -> Reply<void> {
-        scrydantic::Result<PromptEntry> decoded =
-            scrydantic::decode<PromptEntry>(entry);
+        schemacpp::Result<PromptEntry> decoded = schemacpp::decode<PromptEntry>(entry);
         if (!decoded) {
           return lacks("prompt", index,
                        "a name, and arguments that are an array of named objects");
@@ -221,8 +220,8 @@ Reply<std::vector<ResourceContents>> read_contents(const JsonView& result) {
   }
   std::vector<ResourceContents> items;
   for (std::size_t index = 0; index < contents->size(); ++index) {
-    scrydantic::Result<ResourceContents> item =
-        scrydantic::decode<ResourceContents>(*contents->at(index));
+    schemacpp::Result<ResourceContents> item =
+        schemacpp::decode<ResourceContents>(*contents->at(index));
     if (!item) {
       return malformed(join({"the server's resource has contents this client cannot "
                              "read: ",
@@ -251,12 +250,12 @@ Reply<PromptResult> read_prompt(const JsonView& result) {
         message.kind() == JsonKind::object ? message.find("role") : std::nullopt;
     const std::optional<JsonView> content =
         message.kind() == JsonKind::object ? message.find("content") : std::nullopt;
-    scrydantic::Result<Role> speaker = role.has_value()
-                                           ? scrydantic::decode<Role>(*role)
-                                           : std::unexpected(scrydantic::Error{});
-    scrydantic::Result<ContentBlock> block =
-        content.has_value() ? scrydantic::decode<ContentBlock>(*content)
-                            : std::unexpected(scrydantic::Error{});
+    schemacpp::Result<Role> speaker = role.has_value()
+                                          ? schemacpp::decode<Role>(*role)
+                                          : std::unexpected(schemacpp::Error{});
+    schemacpp::Result<ContentBlock> block =
+        content.has_value() ? schemacpp::decode<ContentBlock>(*content)
+                            : std::unexpected(schemacpp::Error{});
     if (!speaker || !block) {
       return malformed(join({"message ", std::to_string(index),
                              " of the server's prompt needs a role, user or assistant, "
@@ -302,8 +301,8 @@ Reply<Completion> read_completion(const JsonView& result) {
 }
 
 std::optional<LogMessage> read_log(const JsonView& params) {
-  scrydantic::Result<LogNotification> decoded =
-      scrydantic::decode<LogNotification>(params);
+  schemacpp::Result<LogNotification> decoded =
+      schemacpp::decode<LogNotification>(params);
   if (!decoded) {
     return std::nullopt;
   }
@@ -375,7 +374,7 @@ struct Part {
 }
 
 [[nodiscard]] Reply<JsonView> object_of(const Json& arguments) {
-  scrydantic::Result<JsonView> parsed = JsonView::parse(arguments);
+  schemacpp::Result<JsonView> parsed = JsonView::parse(arguments);
   if (!parsed || parsed->kind() != JsonKind::object) {
     return std::unexpected(
         fault(Fault::protocol, "the arguments must make a JSON object"));
@@ -448,9 +447,9 @@ Reply<std::string> expand_uri(const std::string_view uri_template,
       if (expected.size() > 1) {
         expected += ',';
       }
-      expected += scrydantic::escape_json_string(part.variable);
+      expected += schemacpp::escape_json_string(part.variable);
       expected += ':';
-      expected += scrydantic::escape_json_string(part.value);
+      expected += schemacpp::escape_json_string(part.value);
     }
   }
   expected += '}';

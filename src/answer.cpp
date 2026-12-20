@@ -12,7 +12,7 @@
 #include <mcp/client.hpp>
 #include <mcp/content.hpp>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,9 +24,9 @@ namespace mcp::answer {
 namespace {
 
 using jsonrpc::join;
-using scrydantic::Json;
-using scrydantic::JsonKind;
-using scrydantic::JsonView;
+using schemacpp::Json;
+using schemacpp::JsonKind;
+using schemacpp::JsonView;
 
 [[nodiscard]] bool is_object(const std::optional<JsonView>& value) noexcept {
   return value.has_value() && value->kind() == JsonKind::object;
@@ -85,7 +85,7 @@ using scrydantic::JsonView;
   const std::optional<JsonView> role =
       message.kind() == JsonKind::object ? message.find("role") : std::nullopt;
   const std::optional<Role> speaker =
-      role.has_value() ? role->string().and_then(scrydantic::enumerator_named<Role>)
+      role.has_value() ? role->string().and_then(schemacpp::enumerator_named<Role>)
                        : std::nullopt;
   if (!speaker.has_value()) {
     return invalid(method, join({which, " needs a role of user or assistant"}));
@@ -99,7 +99,7 @@ using scrydantic::JsonView;
   for (std::size_t block = 0; block < blocks; ++block) {
     const JsonView part =
         content->kind() == JsonKind::array ? *content->at(block) : *content;
-    scrydantic::Result<ContentBlock> decoded = scrydantic::decode<ContentBlock>(part);
+    schemacpp::Result<ContentBlock> decoded = schemacpp::decode<ContentBlock>(part);
     if (!decoded) {
       return invalid(method, join({which, " has content this client cannot read: ",
                                    decoded.error().message}));
@@ -129,8 +129,8 @@ Refusal threw(const std::string_view handler, const std::string_view what) {
 
 Refusal refused(const std::string_view reason) {
   // The error's message is the handler's own words, when they can be sent.
-  const bool sendable = !reason.empty() && scrydantic::is_valid_json(
-                                               scrydantic::escape_json_string(reason));
+  const bool sendable = !reason.empty() &&
+                        schemacpp::is_valid_json(schemacpp::escape_json_string(reason));
   return {.code = -1,
           .message = sendable ? std::string{reason}
                               : std::string{"User rejected sampling request"},
@@ -140,7 +140,7 @@ Refusal refused(const std::string_view reason) {
 
 Answered<FormRequest> read_form(const std::string_view params) {
   constexpr std::string_view method = "elicitation/create";
-  const scrydantic::Result<JsonView> parsed = JsonView::parse(params);
+  const schemacpp::Result<JsonView> parsed = JsonView::parse(params);
   if (!parsed || parsed->kind() != JsonKind::object) {
     return invalid(method, "params must be an object");
   }
@@ -163,8 +163,8 @@ Answered<FormRequest> read_form(const std::string_view params) {
 }
 
 std::string with_defaults(std::string content, const std::string_view schema) {
-  const scrydantic::Result<JsonView> form = JsonView::parse(schema);
-  const scrydantic::Result<JsonView> given = JsonView::parse(content);
+  const schemacpp::Result<JsonView> form = JsonView::parse(schema);
+  const schemacpp::Result<JsonView> given = JsonView::parse(content);
   const std::optional<JsonView> properties =
       form ? form->find("properties") : std::nullopt;
   if (!given || !is_object(properties)) {
@@ -181,9 +181,9 @@ std::string with_defaults(std::string content, const std::string_view schema) {
     }
     // The default goes as the server wrote it, on one line.
     added += ',';
-    added += scrydantic::escape_json_string(key);
+    added += schemacpp::escape_json_string(key);
     added += ':';
-    added += scrydantic::compact_json(value->source()).value_or(value->to_json().text);
+    added += schemacpp::compact_json(value->source()).value_or(value->to_json().text);
   }
   if (added.empty()) {
     return content;
@@ -203,11 +203,10 @@ Answered<std::string> write_form(const Answer<Json>& answer,
   constexpr std::string_view handler = "elicitation";
   wire::ElicitResult result{.action = answer.action, .content = std::nullopt};
   if (answer.action == Action::accept) {
-    const std::optional<std::string> text = scrydantic::compact_json(
+    const std::optional<std::string> text = schemacpp::compact_json(
         answer.content.has_value() ? answer.content->text : "{}");
-    const scrydantic::Result<JsonView> content =
-        text.has_value() ? JsonView::parse(*text)
-                         : std::unexpected(scrydantic::Error{});
+    const schemacpp::Result<JsonView> content =
+        text.has_value() ? JsonView::parse(*text) : std::unexpected(schemacpp::Error{});
     if (!content || content->kind() != JsonKind::object) {
       return unsendable(handler, "accepted content must be a JSON object");
     }
@@ -221,7 +220,7 @@ Answered<std::string> write_form(const Answer<Json>& answer,
     }
     result.content = Json{.text = with_defaults(*text, schema)};
   }
-  scrydantic::Result<Json> encoded = scrydantic::encode_verbatim(result);
+  schemacpp::Result<Json> encoded = schemacpp::encode_verbatim(result);
   if (!encoded) {
     return unsendable(handler, encoded.error().message);
   }
@@ -230,7 +229,7 @@ Answered<std::string> write_form(const Answer<Json>& answer,
 
 Answered<SamplingRequest> read_sampling(const std::string_view params) {
   constexpr std::string_view method = "sampling/createMessage";
-  const scrydantic::Result<JsonView> parsed = JsonView::parse(params);
+  const schemacpp::Result<JsonView> parsed = JsonView::parse(params);
   if (!parsed || parsed->kind() != JsonKind::object) {
     return invalid(method, "params must be an object");
   }
@@ -302,14 +301,14 @@ Answered<std::string> write_sampling(const SamplingResult& result, const bool se
   if (result.content.size() > 1 && !several) {
     return unsendable(handler, "2025-06-18 takes a message of one block");
   }
-  scrydantic::Result<Json> content = result.content.size() == 1
-                                         ? scrydantic::encode(result.content.front())
-                                         : scrydantic::encode(result.content);
+  schemacpp::Result<Json> content = result.content.size() == 1
+                                        ? schemacpp::encode(result.content.front())
+                                        : schemacpp::encode(result.content);
   if (!content) {
     return unsendable(handler, content.error().message);
   }
-  scrydantic::Result<Json> encoded =
-      scrydantic::encode_verbatim(wire::CreateMessageResult{
+  schemacpp::Result<Json> encoded =
+      schemacpp::encode_verbatim(wire::CreateMessageResult{
           .content = std::move(*content),
           .model = result.model,
           .role = result.role,
@@ -328,7 +327,7 @@ Answered<std::string> write_roots(const std::vector<Root>& roots) {
       return unsendable("roots", join({"root ", root.uri, " is not a file:// URI"}));
     }
   }
-  scrydantic::Result<Json> encoded = scrydantic::encode(wire::ListRootsResult{roots});
+  schemacpp::Result<Json> encoded = schemacpp::encode(wire::ListRootsResult{roots});
   if (!encoded) {
     return unsendable("roots", encoded.error().message);
   }

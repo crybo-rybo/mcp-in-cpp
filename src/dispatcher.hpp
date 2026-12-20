@@ -10,7 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -57,7 +57,7 @@ private:
   };
 
   void reply(const std::optional<std::string>& response) const;
-  void cancel(const std::optional<scrydantic::JsonView>& params);
+  void cancel(const std::optional<schemacpp::JsonView>& params);
   void work();
   void forget(const Job& job);
 

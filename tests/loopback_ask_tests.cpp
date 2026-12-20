@@ -10,7 +10,7 @@
 #include <mcp/mcp.hpp>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -78,12 +78,12 @@ struct Color {
 // Returns the content the client sent, as it reached the server.
 [[= mcp::tool{"Fill in a form with defaults"}]] inline mcp::Result<std::string>
     table(mcp::Elicitation ask) {
-  mcp::Result<mcp::Answer<scrydantic::Json>> answer = ask.form(
+  mcp::Result<mcp::Answer<schemacpp::Json>> answer = ask.form(
       "Your table?",
-      scrydantic::Json{R"({"type":"object","properties":{"name":{"type":"string"},)"
-                       R"("seats":{"type":"integer","default":4},)"
-                       R"("window":{"type":"boolean","default":true}},)"
-                       R"("required":["name"]})"});
+      schemacpp::Json{R"({"type":"object","properties":{"name":{"type":"string"},)"
+                      R"("seats":{"type":"integer","default":4},)"
+                      R"("window":{"type":"boolean","default":true}},)"
+                      R"("required":["name"]})"});
   if (!answer) {
     return std::unexpected(answer.error());
   }
@@ -136,7 +136,7 @@ struct Person {
   std::map<std::string, int, std::less<>> asked;
   mcp::Action action{mcp::Action::accept};
 
-  mcp::Answer<scrydantic::Json> answer(const mcp::FormRequest& form) {
+  mcp::Answer<schemacpp::Json> answer(const mcp::FormRequest& form) {
     const std::scoped_lock lock{mutex};
     ++asked[form.message];
     const std::map<std::string_view, std::string_view> contents{
@@ -150,7 +150,7 @@ struct Person {
               .content = std::nullopt};
     }
     return {.action = mcp::Action::accept,
-            .content = scrydantic::Json{std::string{found->second}}};
+            .content = schemacpp::Json{std::string{found->second}}};
   }
 
   int count(const std::string_view message) {
@@ -244,8 +244,8 @@ TEST_CASE("a form reaches the server with the defaults the person left as they w
     REQUIRE(client.has_value());
     const mcp::Reply<std::string> sent = client->call<^^desk::table>({});
     REQUIRE(sent.has_value());
-    const scrydantic::Result<scrydantic::JsonView> content =
-        scrydantic::JsonView::parse(*sent);
+    const schemacpp::Result<schemacpp::JsonView> content =
+        schemacpp::JsonView::parse(*sent);
     REQUIRE(content);
     CHECK(content->find("name")->string() == "Ada");
     CHECK(content->find("seats")->number() == 4.0);
@@ -278,7 +278,7 @@ TEST_CASE("a client without handlers is not asked, and the call is refused") {
           std::pair{"count_roots", "{}"}}) {
       INFO(tool);
       const mcp::Reply<mcp::ToolResult> called =
-          client->call_tool(tool, scrydantic::Json{arguments});
+          client->call_tool(tool, schemacpp::Json{arguments});
       REQUIRE_FALSE(called.has_value());
       CHECK(called.error().fault == mcp::Fault::rejected);
       CHECK(called.error().code == -32021);

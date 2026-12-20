@@ -56,7 +56,7 @@ struct ClientError {
   /// The `data` of a JSON-RPC error, as the server wrote it, when it had one.
   /// For Fault::unauthorized over HTTP, the `WWW-Authenticate` challenge as a
   /// JSON string, when the server sent one.
-  std::optional<scrydantic::Json> data{};
+  std::optional<schemacpp::Json> data{};
 };
 
 /// What a client's call returns: its result, or why it failed.

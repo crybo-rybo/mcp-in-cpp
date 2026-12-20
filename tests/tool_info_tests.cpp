@@ -11,7 +11,7 @@
 #include <mcp/mcp.hpp>
 #include <memory>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -270,7 +270,7 @@ TEST_CASE("a toolbox's tools keep their titles and hints") {
 TEST_CASE("each add keeps the titles and hints of its own tools in place") {
   mcp::Server server{"sample", "0.0.1"};
   server.add<^^marked::plain>()
-      .add(scrydantic::bind<^^hand::lookup, mcp::Context>())
+      .add(schemacpp::bind<^^hand::lookup, mcp::Context>())
       .add<^^more>()
       .add(std::make_shared<const stock::Shelf>())
       .add<^^marked::erase>();
@@ -293,7 +293,7 @@ TEST_CASE("each add keeps the titles and hints of its own tools in place") {
 
 TEST_CASE("annotate gives a tool bound by hand a title and hints") {
   mcp::Server server{"sample", "0.0.1"};
-  server.add(scrydantic::bind<^^hand::lookup, mcp::Context>());
+  server.add(schemacpp::bind<^^hand::lookup, mcp::Context>());
   server.annotate("lookup",
                   {.title = "Look up", .read_only = true, .open_world = false});
   REQUIRE(server.status());
@@ -341,7 +341,7 @@ TEST_CASE("annotate of a name that is no tool's makes the server fail") {
   // A tool is annotated once it is added, and not before.
   mcp::Server early{"sample", "0.0.1"};
   early.annotate("lookup", {.read_only = true});
-  early.add(scrydantic::bind<^^hand::lookup, mcp::Context>());
+  early.add(schemacpp::bind<^^hand::lookup, mcp::Context>());
   CHECK_FALSE(early.status().has_value());
 }
 

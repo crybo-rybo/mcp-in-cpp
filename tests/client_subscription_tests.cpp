@@ -24,7 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <scrydantic/scrydantic.hpp>
+#include <schemacpp/schemacpp.hpp>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -135,10 +135,10 @@ std::string updated(const std::string_view id, const std::string_view uri) {
 
 // The URIs that a subscriptions/listen request names, as JSON.
 std::string uris_of(const std::string_view message) {
-  const scrydantic::Result<scrydantic::JsonView> parsed =
-      scrydantic::JsonView::parse(message);
+  const schemacpp::Result<schemacpp::JsonView> parsed =
+      schemacpp::JsonView::parse(message);
   REQUIRE(parsed.has_value());
-  const std::optional<scrydantic::JsonView> uris =
+  const std::optional<schemacpp::JsonView> uris =
       parsed->find("params")->find("notifications")->find("resourceSubscriptions");
   REQUIRE(uris.has_value());
   return uris->to_json().text;
