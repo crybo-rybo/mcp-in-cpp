@@ -332,9 +332,14 @@ public:
     return *this;
   }
 
-  /// Adds tools that are already bound, such as one built by hand around
-  /// scrydantic::bind_handler(). Their results are values, never mcp::Content,
-  /// and annotate() gives them a title and hints.
+  /// Adds a tool that is already bound, such as one built by
+  /// scrydantic::make_tool(). Its result is a value, never mcp::Content, and
+  /// annotate() gives it a title and hints.
+  Server& add(scrydantic::BoundTool<Context> tool);
+
+  /// Adds tools that are already bound, such as ones built by hand around
+  /// scrydantic::make_tool() or scrydantic::bind_handler(). Their results are
+  /// values, never mcp::Content, and annotate() gives them a title and hints.
   Server& add(std::vector<scrydantic::BoundTool<Context>> tools);
 
   /// Sets the title and hints of a tool added already, in place of what it had,
