@@ -10,9 +10,9 @@
 
 #include <iostream>
 #include <mcp/client.hpp>
+#include <string>
 #include <string_view>
 #include <utility>
-#include <variant>
 #include <vector>
 
 int main(const int argc, const char* const argv[]) {
@@ -51,11 +51,8 @@ int main(const int argc, const char* const argv[]) {
     return 1;
   }
   // A tool's own failure is a result, which says what went wrong.
-  std::ostream& shown = result->is_error ? std::cerr : std::cout;
-  for (const mcp::ContentBlock& block : result->content) {
-    if (const auto* const text = std::get_if<mcp::TextContent>(&block)) {
-      shown << text->text << '\n';
-    }
+  if (const std::string text = result->text(); !text.empty()) {
+    (result->is_error ? std::cerr : std::cout) << text << '\n';
   }
   return result->is_error ? 1 : 0;
 }

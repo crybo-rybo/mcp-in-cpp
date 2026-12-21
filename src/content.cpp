@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 namespace mcp {
 
@@ -21,6 +22,21 @@ ImageContent image(const std::span<const std::byte> bytes, std::string mime_type
 
 AudioContent audio(const std::span<const std::byte> bytes, std::string mime_type) {
   return {.data = base64(bytes), .mime_type = std::move(mime_type)};
+}
+
+std::string text_of(const Content& content) {
+  std::string text;
+  for (const ContentBlock& block : content) {
+    const auto* const said = std::get_if<TextContent>(&block);
+    if (said == nullptr || said->text.empty()) {
+      continue;
+    }
+    if (!text.empty()) {
+      text += '\n';
+    }
+    text += said->text;
+  }
+  return text;
 }
 
 ResourceContents text_resource(std::string uri, std::string text,

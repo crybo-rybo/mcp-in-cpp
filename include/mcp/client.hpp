@@ -273,6 +273,9 @@ struct ToolResult {
   std::optional<schemacpp::Json> structured_content{};
   /// Whether the tool reported a failure.
   bool is_error{};
+
+  /// The content's text blocks, joined with `'\n'`, as text_of() joins them.
+  [[nodiscard]] std::string text() const { return text_of(content); }
 };
 
 /// A resource that a server offers, from `resources/list`.

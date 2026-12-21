@@ -10,6 +10,13 @@
 #include <stop_token>
 #include <string_view>
 
+// A build that finds an older schemacpp first, such as one a parent project
+// fetched, fails here with the reason rather than on a missing name.
+static_assert(
+    SCHEMACPP_VERSION_MAJOR > 0 || SCHEMACPP_VERSION_MINOR >= 11,
+    "mcp-in-cpp needs schemacpp 0.11 or newer, but an older one was found "
+    "first. Make the schemacpp your build fetches or installs 0.11 or newer.");
+
 namespace mcp {
 
 // A server's source can spell everything it needs under mcp::. These are

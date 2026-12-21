@@ -169,7 +169,7 @@ mcp::ClientOptions options(const mcp::Era era) {
   return {.name = "zoo", .version = "0.3.0", .era = era};
 }
 
-std::string text_of(const mcp::Content& content, const std::size_t index = 0) {
+std::string text_block(const mcp::Content& content, const std::size_t index = 0) {
   REQUIRE(content.size() > index);
   const auto* const text = std::get_if<mcp::TextContent>(&content[index]);
   REQUIRE(text != nullptr);
@@ -246,14 +246,14 @@ TEST_CASE("a tool is called by name, and its failure is a result") {
         client->call_tool("add", mcp::Json{R"({"a":2,"b":3})"});
     REQUIRE(added.has_value());
     CHECK_FALSE(added->is_error);
-    CHECK(text_of(added->content) == "5");
+    CHECK(text_block(added->content) == "5");
     // Before 2026-07-28, structured content had to be an object.
     CHECK(added->structured_content.has_value() == (era == mcp::Era::modern));
 
     const mcp::Reply<mcp::ToolResult> refused = client->call_tool("refuse");
     REQUIRE(refused.has_value());
     CHECK(refused->is_error);
-    CHECK(text_of(refused->content) == "not today");
+    CHECK(text_block(refused->content) == "not today");
 
     const mcp::Reply<mcp::ToolResult> unknown = client->call_tool("fly");
     REQUIRE_FALSE(unknown.has_value());
@@ -385,7 +385,7 @@ TEST_CASE("a tool that returns content blocks gives them as they are") {
     const mcp::Reply<mcp::Content> content = client->call<^^zoo::picture>({});
     REQUIRE(content.has_value());
     REQUIRE(content->size() == 2);
-    CHECK(text_of(*content) == "a cat");
+    CHECK(text_block(*content) == "a cat");
     const auto* const image = std::get_if<mcp::ImageContent>(&(*content)[1]);
     REQUIRE(image != nullptr);
     CHECK(image->data == "AQID");
@@ -487,20 +487,20 @@ TEST_CASE("call_tool accepts JSON text directly as string literal, string, or vi
   const mcp::Reply<mcp::ToolResult> from_literal =
       client->call_tool("add", R"({"a":2,"b":3})");
   REQUIRE(from_literal.has_value());
-  CHECK(text_of(from_literal->content) == "5");
+  CHECK(text_block(from_literal->content) == "5");
 
   const std::string owned{R"({"a":4,"b":5})"};
   const mcp::Reply<mcp::ToolResult> from_string = client->call_tool("add", owned);
   REQUIRE(from_string.has_value());
-  CHECK(text_of(from_string->content) == "9");
+  CHECK(text_block(from_string->content) == "9");
 
   const std::string_view view{owned};
   const mcp::Reply<mcp::ToolResult> from_view = client->call_tool("add", view);
   REQUIRE(from_view.has_value());
-  CHECK(text_of(from_view->content) == "9");
+  CHECK(text_block(from_view->content) == "9");
 
   const mcp::Reply<mcp::ToolResult> from_braced =
       client->call_tool("add", {.text = R"({"a":1,"b":6})"});
   REQUIRE(from_braced.has_value());
-  CHECK(text_of(from_braced->content) == "7");
+  CHECK(text_block(from_braced->content) == "7");
 }

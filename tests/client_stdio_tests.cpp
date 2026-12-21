@@ -113,7 +113,7 @@ mcp::ClientOptions options(const mcp::Era era) {
   return {.name = "piped", .version = "0.2.0", .era = era};
 }
 
-std::string text_of(const mcp::Content& content) {
+std::string text_block(const mcp::Content& content) {
   REQUIRE(content.size() == 1);
   const auto* const text = std::get_if<mcp::TextContent>(&content.front());
   REQUIRE(text != nullptr);
@@ -256,7 +256,7 @@ TEST_CASE("a client over streams opens in either era, lists the tools and calls 
     const mcp::Reply<mcp::ToolResult> added =
         client->call_tool("add", mcp::Json{R"({"a":2,"b":3})"});
     REQUIRE(added.has_value());
-    CHECK(text_of(added->content) == "5");
+    CHECK(text_block(added->content) == "5");
     CHECK(client->call<^^sample::greet>({.who = "Ada"}) == "hello Ada");
     const mcp::Reply<void> refused = client->call<^^sample::refuse>({});
     REQUIRE_FALSE(refused.has_value());
@@ -623,7 +623,7 @@ TEST_CASE("a launched server opens in either era and serves its tools") {
     const mcp::Reply<mcp::ToolResult> called =
         client->call_tool("forecast", mcp::Json{R"({"city":"Oslo","days":2})"});
     REQUIRE(called.has_value());
-    CHECK(text_of(called->content) == R"({"sky":"clear","temperature":19.5})");
+    CHECK(text_block(called->content) == R"({"sky":"clear","temperature":19.5})");
     const mcp::Reply<Forecast> typed =
         client->call<Forecast>("forecast", City{.city = "Oslo", .days = 5});
     REQUIRE(typed.has_value());
