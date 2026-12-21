@@ -1955,15 +1955,7 @@ ClientError unsendable(const schemacpp::Error& error) {
 }
 
 ClientError tool_failed(const ToolResult& result) {
-  std::string text;
-  for (const ContentBlock& block : result.content) {
-    if (const auto* const said = std::get_if<TextContent>(&block)) {
-      if (!text.empty()) {
-        text += '\n';
-      }
-      text += said->text;
-    }
-  }
+  std::string text = result.text();
   return fault(Fault::tool, text.empty() ? std::string{"the tool failed"} : text);
 }
 

@@ -5,6 +5,7 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
+#include <mcp/client.hpp>
 #include <mcp/mcp.hpp>
 #include <memory>
 #include <optional>
@@ -289,6 +290,23 @@ TEST_CASE("a toolbox's tool may return content too") {
   mcp::Connection connection{server};
   CHECK(connection.handle(modern("1", "tools/call", R"("name":"describe")")) ==
         called("1", text_content("empty", false)));
+}
+
+TEST_CASE("text_of joins the text blocks and passes over the rest") {
+  const std::array<std::byte, 1> pixel{std::byte{0}};
+  const mcp::Content content{
+      mcp::TextContent{.text = "first"},
+      mcp::image(pixel, "image/png"),
+      mcp::TextContent{.text = ""},
+      mcp::ResourceLink{.uri = "file:///notes.txt", .name = "notes"},
+      mcp::TextContent{.text = "second\nline"},
+  };
+  CHECK(mcp::text_of(content) == "first\nsecond\nline");
+  CHECK(mcp::text_of({}).empty());
+  CHECK(mcp::text_of({mcp::image(pixel, "image/png")}).empty());
+
+  const mcp::ToolResult result{.content = content};
+  CHECK(result.text() == "first\nsecond\nline");
 }
 
 TEST_CASE("base64 spells every length of input") {

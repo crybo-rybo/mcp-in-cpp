@@ -14,6 +14,13 @@
 #include <variant>
 #include <vector>
 
+// A build that finds an older schemacpp first, such as one a parent project
+// fetched, fails here with the reason rather than on a missing name.
+static_assert(
+    SCHEMACPP_VERSION_MAJOR > 0 || SCHEMACPP_VERSION_MINOR >= 11,
+    "mcp-in-cpp needs schemacpp 0.11 or newer, but an older one was found "
+    "first. Make the schemacpp your build fetches or installs 0.11 or newer.");
+
 namespace mcp {
 
 /// Text for the model.
@@ -89,6 +96,11 @@ using ContentBlock = std::variant<TextContent, ImageContent, AudioContent, Resou
 /// result's content as they are. It has no output schema and no structured
 /// content.
 using Content = std::vector<ContentBlock>;
+
+/// The text blocks of `content`, in order, joined with `'\n'`. Images, sounds,
+/// resources and empty text blocks are passed over, so a host whose model
+/// reads only text can hand it a tool's result. Empty when no block has text.
+[[nodiscard]] std::string text_of(const Content& content);
 
 /// The base64 spelling of some bytes, as content carries them.
 [[nodiscard]] std::string base64(std::span<const std::byte> bytes);

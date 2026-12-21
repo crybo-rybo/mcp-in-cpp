@@ -290,6 +290,7 @@ if (!client) {
 mcp::Reply<std::vector<mcp::Tool>> tools = client->list_tools();
 mcp::Reply<mcp::ToolResult> result =
     client->call_tool("forecast", R"({"city":"Oslo"})");
+std::string text = result->text();  // its text blocks, for a text-only model
 ```
 
 If the client shares the server's header, it can call tools by declaration.
