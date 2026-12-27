@@ -122,7 +122,9 @@ model. A tool can also return `mcp::Content` (text, images, audio, or links to
 resources), or nothing at all.
 
 Register a single function with `server.add<^^forecast>()`, or every annotated
-function in a namespace with `server.add<^^weather>()`.
+function in a namespace with `server.add<^^weather>()`. Pass
+`mcp::SchemaMode::strict` (`server.add<^^weather, mcp::SchemaMode::strict>()`)
+to emit strict schemas for Claude and OpenAI.
 
 ### Tell the host what a tool does
 
@@ -339,10 +341,10 @@ target_link_libraries(my_server PRIVATE mcp::mcp)
 | `<mcp/httplib_client.hpp>` | Connecting over cpp-httplib |
 
 Types, constraints and annotations come from
-[schemacpp](https://github.com/crybo-rybo/schemacpp), and are available under
-`mcp::`. Its [guide](https://github.com/crybo-rybo/schemacpp/blob/v0.11.0/docs/guide.md)
+[schema-cpp](https://github.com/crybo-rybo/schema-cpp), and are available under
+`mcp::`. Its [guide](https://github.com/crybo-rybo/schema-cpp/blob/v0.12.0/docs/guide.md)
 lists every type and annotation that you can use in a tool. It is fetched
-automatically unless `find_package` finds an installed schemacpp 0.11.
+automatically unless `find_package` finds an installed schema-cpp 0.12.
 
 mcp-in-cpp is pre-1.0, so a minor release may change the API. The
 [release notes](https://github.com/crybo-rybo/mcp-in-cpp/releases) say what

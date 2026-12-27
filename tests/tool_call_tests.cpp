@@ -5,6 +5,7 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
+#include <map>
 #include <mcp/client.hpp>
 #include <mcp/mcp.hpp>
 #include <memory>
@@ -472,15 +473,21 @@ struct MultiplyArgs {
   std::int32_t right;
 };
 
+struct FormatTimeArgs {
+  std::int64_t seconds{};
+  std::string zone{"UTC"};
+  bool with_date{false};
+};
+
 [[= mcp::tool{"Format a timestamp"}]] inline std::string
-    format_time(std::int64_t seconds, std::string zone = "UTC",
-                bool with_date = false) {
-  return std::to_string(seconds) + "@" + zone + (with_date ? "+date" : "");
+    format_time(FormatTimeArgs args) {
+  return std::to_string(args.seconds) + "@" + args.zone +
+         (args.with_date ? "+date" : "");
 }
 
 } // namespace v08_features
 
-TEST_CASE("schemacpp 0.8 tool binding and dependentRequired schemas work under mcp::") {
+TEST_CASE("schemacpp 0.8 tool binding and defaulted arg structs work under mcp::") {
   mcp::Server server{"sample", "0.0.1"};
   server.add<^^v08_features>();
   server.add(schemacpp::make_tool<v08_features::MultiplyArgs, mcp::Context>(
@@ -493,8 +500,8 @@ TEST_CASE("schemacpp 0.8 tool binding and dependentRequired schemas work under m
 
   REQUIRE(server.tools().size() == 2);
   const std::string& format_schema = server.tools()[0].input_schema.text;
-  CHECK(format_schema.find(R"("dependentRequired":{"with_date":["zone"]})") !=
-        std::string::npos);
+  CHECK(format_schema.find(R"("default":"UTC")") != std::string::npos);
+  CHECK(format_schema.find(R"("default":false)") != std::string::npos);
 
   const schemacpp::BoundTool<mcp::Context>& multiply = server.tools()[1];
   CHECK(multiply.name == "multiply");
@@ -508,8 +515,7 @@ TEST_CASE("schemacpp 0.8 tool binding and dependentRequired schemas work under m
   CHECK(connection.handle(modern(
             "1", "tools/call",
             R"("name":"format_time","arguments":{"seconds":42,"with_date":true})")) ==
-        called("1", text_content(R"($.zone is required when \"with_date\" is given)",
-                                 true)));
+        called("1", text_content("42@UTC+date", false), R"("42@UTC+date")"));
   CHECK(connection.handle(
             modern("2", "tools/call",
                    R"("name":"format_time","arguments":{"seconds":42,"zone":"CET",)"
@@ -572,13 +578,222 @@ TEST_CASE("schemacpp 0.11 bytes and raw JSON kinds work under mcp::") {
   CHECK(connection.handle(modern("2", "tools/call",
                                  R"("name":"shout","arguments":{"data":"SGk"})")) ==
         called("2", text_content("$.data must be valid base64", true)));
-  // The object is kept as the client wrote it.
-  CHECK(connection.handle(
-            modern("3", "tools/call",
-                   R"("name":"wrap","arguments":{"item":{"b": 1, "a": 2}})")) ==
-        called("3", text_content(R"([{\"b\": 1, \"a\": 2}])", false),
-               R"([{"b": 1, "a": 2}])"));
+  // The object keeps its key order and drops whitespace between tokens.
+  CHECK(
+      connection.handle(
+          modern("3", "tools/call",
+                 R"("name":"wrap","arguments":{"item":{"b": 1, "a": 2}})")) ==
+      called("3", text_content(R"([{\"b\":1,\"a\":2}])", false), R"([{"b":1,"a":2}])"));
   CHECK(connection.handle(
             modern("4", "tools/call", R"("name":"wrap","arguments":{"item":[1]})")) ==
         called("4", text_content("$.item must be an object", true)));
+}
+
+namespace v012_features {
+
+inline void trim_spaces(std::string& text) {
+  while (!text.empty() && text.front() == ' ') {
+    text.erase(text.begin());
+  }
+  while (!text.empty() && text.back() == ' ') {
+    text.pop_back();
+  }
+}
+
+struct Verdict {
+  std::string reasoning;
+  bool answer{false};
+};
+
+[[= mcp::tool{"Judge a claim"}]] inline Verdict judge(
+    [[ = mcp::normalize<&trim_spaces>, = mcp::length{.min = 1} ]] std::string claim,
+    [[= mcp::alias{"ctx"}]] std::string context) {
+  return {.reasoning = claim + " (" + context + ")", .answer = true};
+}
+
+struct Scale {
+  [[= mcp::range{.min = 0.1f}]] float factor{0.1f};
+  mcp::literal<"v1"> version{};
+  [[= mcp::skip]] int internal_id{42};
+};
+
+[[= mcp::tool{"Check a scale"}]] inline Scale check_scale(Scale scale) { return scale; }
+
+struct Labels {
+  [[= mcp::properties{.min = 1, .max = 2}]] std::map<std::string, std::string> tags;
+  [[= mcp::extra]] std::map<std::string, std::string> extra_fields{};
+};
+
+[[= mcp::tool{"Echo labels"}]] inline std::size_t count_labels(Labels labels) {
+  return labels.tags.size() + labels.extra_fields.size();
+}
+
+} // namespace v012_features
+
+namespace v012_strict {
+
+enum class Scope : std::uint8_t {
+  all[[= mcp::title{"All documents"}]],
+  recent[[= mcp::title{"Recent documents"}]],
+};
+
+struct SearchQuery {
+  [[ = mcp::description{"Search text"},
+     = mcp::length{.min = 1, .max = 64} ]] std::string query;
+  [[= mcp::range{.min = 1, .max = 20}]] std::int32_t limit{10};
+  std::optional<Scope> scope{};
+};
+
+struct Hit {
+  std::string path;
+  std::int32_t score{0};
+};
+
+[[= mcp::tool{"Search documents"}]] inline Hit search(SearchQuery request) {
+  return {.path = request.query, .score = request.limit};
+}
+
+class StrictBox {
+public:
+  [[= mcp::tool{"Ping a strict toolbox"}]] Hit ping(SearchQuery request) const {
+    return {.path = request.query, .score = request.limit};
+  }
+};
+
+} // namespace v012_strict
+
+namespace v012_compact {
+
+struct Coord {
+  double x{};
+  double y{};
+};
+
+[[= mcp::tool{"Distance between two coordinates"}]] inline double span(Coord from,
+                                                                       Coord to) {
+  return (to.x - from.x) + (to.y - from.y);
+}
+
+} // namespace v012_compact
+
+TEST_CASE(
+    "schema-cpp 0.12 declaration order, output schemas and annotations work under "
+    "mcp::") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^v012_features>();
+  REQUIRE(server.status());
+  REQUIRE(server.tools().size() == 3);
+
+  // Input and output schemas keep declaration order (reasoning before answer),
+  // and output schemas require initialized members without emitting defaults.
+  const schemacpp::BoundTool<mcp::Context>& judge = server.tools()[0];
+  CHECK(judge.output_kind == mcp::JsonKind::object);
+  CHECK(judge.input_schema.text.find(R"("properties":{"claim":)") != std::string::npos);
+  CHECK(judge.input_schema.text.find(R"("required":["claim","context"])") !=
+        std::string::npos);
+  REQUIRE(judge.output_schema.has_value());
+  CHECK(judge.output_schema->text ==
+        R"({"additionalProperties":false,)"
+        R"("properties":{"reasoning":{"type":"string"},"answer":{"type":"boolean"}},)"
+        R"("required":["reasoning","answer"],"type":"object"})");
+
+  // Float bounds and defaults use shortest decimal spelling (0.1), and literal
+  // and skip work under mcp::.
+  const schemacpp::BoundTool<mcp::Context>& scale = server.tools()[1];
+  CHECK(scale.input_schema.text.find(
+            R"("default":0.1,"minimum":0.1,"type":"number")") != std::string::npos);
+  CHECK(scale.input_schema.text.find(R"("const":"v1")") != std::string::npos);
+  CHECK(scale.input_schema.text.find("internal_id") == std::string::npos);
+
+  const schemacpp::BoundTool<mcp::Context>& labels = server.tools()[2];
+  CHECK(labels.output_kind == mcp::JsonKind::number);
+  CHECK(labels.input_schema.text.find(R"("maxProperties":2,"minProperties":1)") !=
+        std::string::npos);
+
+  // tools/list preserves the declaration-order properties of embedded schemas.
+  mcp::Connection connection{server};
+  const std::optional<std::string> listed =
+      connection.handle(modern("0", "tools/list"));
+  REQUIRE(listed.has_value());
+  CHECK(
+      listed->find(
+          R"("properties":{"reasoning":{"type":"string"},"answer":{"type":"boolean"}})") !=
+      std::string::npos);
+
+  // normalize runs before length checks, and alias accepts the legacy key.
+  CHECK(connection.handle(
+            modern("1", "tools/call",
+                   R"("name":"judge","arguments":{"claim":"  ok  ","ctx":"notes"})")) ==
+        called("1",
+               text_content(R"json({\"answer\":true,\"reasoning\":\"ok (notes)\"})json",
+                            false),
+               R"json({"answer":true,"reasoning":"ok (notes)"})json"));
+  CHECK(connection.handle(
+            modern("2", "tools/call",
+                   R"("name":"judge","arguments":{"claim":"   ","ctx":"notes"})")) ==
+        called("2", text_content("$.claim must have at least 1 character", true)));
+
+  // properties and extra work together.
+  CHECK(connection.handle(modern(
+            "3", "tools/call",
+            R"("name":"count_labels","arguments":{"tags":{"a":"1"},"other":"x"})")) ==
+        called("3", text_content("2", false), "2"));
+  CHECK(connection.handle(modern("4", "tools/call",
+                                 R"("name":"count_labels","arguments":{"tags":{}})")) ==
+        called("4", text_content("$.tags must have at least 1 property", true)));
+
+  // EncodeOptions and JsonSpelling are re-exported under mcp::.
+  const mcp::EncodeOptions opts{.json = mcp::JsonSpelling::canonical};
+  const mcp::Result<mcp::Json> canonical =
+      schemacpp::encode(mcp::Json{.text = R"({"b":1,"a":2})"}, opts);
+  REQUIRE(canonical.has_value());
+  CHECK(canonical->text == R"({"a":2,"b":1})");
+}
+
+TEST_CASE("Server::add supports SchemaMode::strict and SchemaMode::compact") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^v012_strict, mcp::SchemaMode::strict>();
+  server.add<mcp::SchemaMode::strict>(std::make_shared<const v012_strict::StrictBox>());
+  server.add<^^v012_compact, mcp::SchemaMode::compact>();
+  REQUIRE(server.status());
+  REQUIRE(server.tools().size() == 3);
+
+  for (const std::size_t index : {std::size_t{0}, std::size_t{1}}) {
+    const schemacpp::BoundTool<mcp::Context>& strict_tool = server.tools()[index];
+    INFO(strict_tool.name);
+    // Strict schemas require every member and fold defaults and numeric bounds
+    // into descriptions.
+    CHECK(strict_tool.input_schema.text.find(
+              R"("required":["query","limit","scope"])") != std::string::npos);
+    CHECK(strict_tool.input_schema.text.find("Must be at least 1.") !=
+          std::string::npos);
+    CHECK(strict_tool.input_schema.text.find("Default: 10.") != std::string::npos);
+    CHECK(strict_tool.input_schema.text.find(R"("minimum")") == std::string::npos);
+    CHECK(strict_tool.input_schema.text.find(R"("enum":["all","recent"])") !=
+          std::string::npos);
+    // Output schemas stay standard.
+    REQUIRE(strict_tool.output_schema.has_value());
+    CHECK(strict_tool.output_schema->text ==
+          R"({"additionalProperties":false,)"
+          R"("properties":{"path":{"type":"string"},"score":{"type":"integer"}},)"
+          R"("required":["path","score"],"type":"object"})");
+  }
+
+  // Compact schemas share repeated types via $defs / $ref.
+  const schemacpp::BoundTool<mcp::Context>& compact_tool = server.tools()[2];
+  CHECK(compact_tool.input_schema.text.find(R"("$defs")") != std::string::npos);
+  CHECK(compact_tool.input_schema.text.find(R"("$ref")") != std::string::npos);
+
+  // Strict tools decode and enforce all constraints normally at run time.
+  mcp::Connection connection{server};
+  CHECK(
+      connection.handle(modern(
+          "1", "tools/call",
+          R"("name":"search","arguments":{"query":"mcp","limit":5,"scope":"all"})")) ==
+      called("1", text_content(R"({\"path\":\"mcp\",\"score\":5})", false),
+             R"({"path":"mcp","score":5})"));
+  CHECK(connection.handle(modern(
+            "2", "tools/call",
+            R"("name":"ping","arguments":{"query":"mcp","limit":99,"scope":null})")) ==
+        called("2", text_content("$.limit must be at most 20", true)));
 }

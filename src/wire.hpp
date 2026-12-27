@@ -11,6 +11,7 @@
 #include <mcp/context.hpp>
 #include <optional>
 #include <schemacpp/schemacpp.hpp>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,7 +19,9 @@
 namespace mcp::wire {
 
 using schemacpp::camel_case;
+using schemacpp::flatten;
 using schemacpp::Json;
+using schemacpp::literal;
 using schemacpp::name;
 using schemacpp::rename_all;
 using schemacpp::skip_null;
@@ -35,17 +38,26 @@ inline constexpr int missing_capability = -32021;
 inline constexpr int resource_not_found = -32002;
 
 struct Implementation {
-  std::string name;
-  std::string version;
+  std::string_view name;
+  std::string_view version;
 };
 
 struct ResultMeta {
   [[= name{"io.modelcontextprotocol/serverInfo"}]] Implementation server_info;
 };
 
-enum class CacheScope : std::uint8_t {
-  public_[[= name{"public"}]],
-  private_[[= name{"private"}]],
+// Adds the 2026-07-28 envelope (`_meta` and `resultType`) to any result body.
+template <typename Body> struct[[= rename_all{camel_case}]] Complete {
+  [[= flatten]] Body body;
+  literal<"complete"> result_type{};
+  [[= name{"_meta"}]] ResultMeta meta;
+};
+
+// Adds the 2026-07-28 caching hints (`ttlMs` and `cacheScope`) to a result body.
+template <typename Body> struct[[= rename_all{camel_case}]] Cacheable {
+  [[= flatten]] Body body;
+  std::int64_t ttl_ms{};
+  literal<"public"> cache_scope{};
 };
 
 // The hints of a tool; one not given is left out, and a client assumes the
@@ -58,10 +70,10 @@ struct[[ = rename_all{camel_case}, = skip_null ]] ToolAnnotations {
 };
 
 struct[[ = rename_all{camel_case}, = skip_null ]] Tool {
-  std::string name;
-  std::optional<std::string> title;
-  std::string description;
-  Json input_schema;
+  std::string_view name;
+  std::optional<std::string_view> title;
+  std::string_view description;
+  const Json& input_schema;
   std::optional<Json> output_schema;
   std::optional<ToolAnnotations> annotations;
 };
@@ -85,68 +97,54 @@ struct[[= skip_null]] ServerCapabilities {
 // One entry of resources/list, or of resources/templates/list, where `uri` is
 // written `uriTemplate`.
 struct[[ = rename_all{camel_case}, = skip_null ]] Resource {
-  std::optional<std::string> uri;
-  std::optional<std::string> uri_template;
-  std::string name;
-  std::optional<std::string> title;
-  std::optional<std::string> description;
-  std::optional<std::string> mime_type;
+  std::optional<std::string_view> uri;
+  std::optional<std::string_view> uri_template;
+  std::string_view name;
+  std::optional<std::string_view> title;
+  std::optional<std::string_view> description;
+  std::optional<std::string_view> mime_type;
 };
 
 struct[[= skip_null]] PromptArgument {
-  std::string name;
-  std::optional<std::string> description;
+  std::string_view name;
+  std::optional<std::string_view> description;
   bool required{};
 };
 
 struct[[= skip_null]] Prompt {
-  std::string name;
-  std::optional<std::string> title;
-  std::optional<std::string> description;
+  std::string_view name;
+  std::optional<std::string_view> title;
+  std::optional<std::string_view> description;
   std::vector<PromptArgument> arguments;
 };
 
-// The results of the lists of resources, templates and prompts, and of
-// resources/read, in either era. Under the modern revision each carries the
-// envelope and the caching hints; a legacy one has neither. Each list is JSON
-// text, written when the server's resources or prompts changed.
-struct[[ = rename_all{camel_case}, = skip_null ]] ListResourcesResult {
-  [[= name{"_meta"}]] std::optional<ResultMeta> meta;
-  std::optional<std::string> result_type;
-  Json resources;
-  std::optional<std::int64_t> ttl_ms;
-  std::optional<CacheScope> cache_scope;
+// The result bodies of lists, resources/read, prompts/get, completion/complete,
+// server/discover, and tools/call. Under 2026-07-28 they are wrapped in
+// Complete<> (and Cacheable<> where cached); in a handshake session they are
+// written directly.
+struct ToolList {
+  const Json& tools;
 };
 
-struct[[ = rename_all{camel_case}, = skip_null ]] ListResourceTemplatesResult {
-  [[= name{"_meta"}]] std::optional<ResultMeta> meta;
-  std::optional<std::string> result_type;
-  Json resource_templates;
-  std::optional<std::int64_t> ttl_ms;
-  std::optional<CacheScope> cache_scope;
+struct ResourceList {
+  const Json& resources;
 };
 
-struct[[ = rename_all{camel_case}, = skip_null ]] ListPromptsResult {
-  [[= name{"_meta"}]] std::optional<ResultMeta> meta;
-  std::optional<std::string> result_type;
-  Json prompts;
-  std::optional<std::int64_t> ttl_ms;
-  std::optional<CacheScope> cache_scope;
+struct[[= rename_all{camel_case}]] ResourceTemplateList {
+  const Json& resource_templates;
 };
 
-struct[[ = rename_all{camel_case}, = skip_null ]] ReadResourceResult {
-  [[= name{"_meta"}]] std::optional<ResultMeta> meta;
-  std::optional<std::string> result_type;
-  std::vector<mcp::ResourceContents> contents;
-  std::optional<std::int64_t> ttl_ms;
-  std::optional<CacheScope> cache_scope;
+struct PromptList {
+  const Json& prompts;
 };
 
-struct[[ = rename_all{camel_case}, = skip_null ]] GetPromptResult {
-  [[= name{"_meta"}]] std::optional<ResultMeta> meta;
-  std::optional<std::string> result_type;
-  std::optional<std::string> description;
-  std::vector<mcp::PromptMessage> messages;
+struct ReadResourceResult {
+  std::span<const mcp::ResourceContents> contents;
+};
+
+struct[[= skip_null]] GetPromptResult {
+  std::optional<std::string_view> description;
+  std::span<const mcp::PromptMessage> messages;
 };
 
 struct[[ = rename_all{camel_case}, = skip_null ]] Completion {
@@ -155,54 +153,31 @@ struct[[ = rename_all{camel_case}, = skip_null ]] Completion {
   bool has_more{};
 };
 
-struct[[ = rename_all{camel_case}, = skip_null ]] CompleteResult {
-  [[= name{"_meta"}]] std::optional<ResultMeta> meta;
-  std::optional<std::string> result_type;
+struct CompleteResult {
   Completion completion;
 };
 
 struct ResourceNotFoundData {
-  std::string uri;
+  std::string_view uri;
 };
 
-// The result of `server/discover`.
+// The result body of `server/discover`.
 struct[[ = rename_all{camel_case}, = skip_null ]] DiscoverResult {
-  [[= name{"_meta"}]] ResultMeta meta;
-  std::string result_type;
-  std::vector<std::string> supported_versions;
+  std::span<const std::string_view> supported_versions;
   ServerCapabilities capabilities;
-  std::optional<std::string> instructions;
-  std::int64_t ttl_ms{};
-  CacheScope cache_scope{CacheScope::public_};
+  std::optional<std::string_view> instructions;
 };
 
 // The result of `initialize`, for the revisions that have a handshake.
 struct[[ = rename_all{camel_case}, = skip_null ]] InitializeResult {
-  std::string protocol_version;
+  std::string_view protocol_version;
   ServerCapabilities capabilities;
   Implementation server_info;
-  std::optional<std::string> instructions;
+  std::optional<std::string_view> instructions;
 };
 
-// The result of `tools/list` under the modern revision. `tools` is the array
-// the server wrote when its tools were added.
-struct[[= rename_all{camel_case}]] ListToolsResult {
-  [[= name{"_meta"}]] ResultMeta meta;
-  std::string result_type;
-  Json tools;
-  std::int64_t ttl_ms{};
-  CacheScope cache_scope{CacheScope::public_};
-};
-
-struct LegacyListToolsResult {
-  Json tools;
-};
-
-// The result of `tools/call` in either era. A legacy result has no `_meta` and
-// no `resultType`.
+// The result body of `tools/call`.
 struct[[ = rename_all{camel_case}, = skip_null ]] CallToolResult {
-  [[= name{"_meta"}]] std::optional<ResultMeta> meta;
-  std::optional<std::string> result_type;
   // The content blocks, as JSON text: the server's own text block, or what a
   // tool that returns mcp::Content wrote.
   Json content{.text = "[]"};
@@ -214,18 +189,18 @@ struct[[ = rename_all{camel_case}, = skip_null ]] ProgressParams {
   Json progress_token;
   double progress{};
   std::optional<double> total;
-  std::optional<std::string> message;
+  std::optional<std::string_view> message;
 };
 
 // The parameters of `notifications/message`.
 struct LogParams {
-  Json data;
+  const Json& data;
   mcp::LogLevel level{};
 };
 
 struct UnsupportedVersionData {
-  std::vector<std::string> supported;
-  std::string requested;
+  std::span<const std::string_view> supported;
+  std::string_view requested;
 };
 
 struct SubscriptionMeta {
@@ -250,7 +225,7 @@ struct SubscriptionAcknowledged {
 // subscriptions/listen stream.
 struct ResourceUpdated {
   [[= name{"_meta"}]] SubscriptionMeta meta;
-  std::string uri;
+  std::string_view uri;
 };
 
 // What a client sends.

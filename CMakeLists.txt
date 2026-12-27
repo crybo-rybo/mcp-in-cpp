@@ -1,6 +1,6 @@
 # mcp-in-cpp: an MCP server and client library for C++26, in which static
 # reflection turns annotated functions into tools, resources, and prompts.
-# schemacpp supplies the schemas, the strict decoding, and the binding; this
+# schema-cpp supplies the schemas, the strict decoding, and the binding; this
 # library supplies the protocol.
 cmake_minimum_required(VERSION 3.30)
 
@@ -21,7 +21,7 @@ option(MCP_INSTALL "Generate the install rules" ON)
 set(MCP_SANITIZER "none" CACHE STRING "Sanitizer mode: none, address-undefined, or thread")
 set_property(CACHE MCP_SANITIZER PROPERTY STRINGS none address-undefined thread)
 
-# C++26 reflection (P2996), which only GCC 16 compiles. schemacpp states the
+# C++26 reflection (P2996), which only GCC 16 compiles. schema-cpp states the
 # same floor.
 if(
   NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
@@ -36,19 +36,19 @@ if(
   )
 endif()
 
-# schemacpp 0.11: an installed one if find_package() finds it, and otherwise
-# its 0.11.0 release, fetched and built here and installed beside this library.
-# Set FETCHCONTENT_SOURCE_DIR_SCHEMACPP to build against a checkout instead.
+# schema-cpp 0.12: an installed one if find_package() finds it, and otherwise
+# its 0.12.0 release, fetched and built here and installed beside this library.
+# Set FETCHCONTENT_SOURCE_DIR_SCHEMA-CPP to build against a checkout instead.
 include(FetchContent)
 FetchContent_Declare(
-  schemacpp
-  GIT_REPOSITORY https://github.com/crybo-rybo/schemacpp.git
-  GIT_TAG v0.11.0
+  schema-cpp
+  GIT_REPOSITORY https://github.com/crybo-rybo/schema-cpp.git
+  GIT_TAG v0.12.0
   GIT_SHALLOW TRUE
-  FIND_PACKAGE_ARGS 0.11
+  FIND_PACKAGE_ARGS 0.12 CONFIG
 )
 set(SCHEMACPP_INSTALL ${MCP_INSTALL})
-FetchContent_MakeAvailable(schemacpp)
+FetchContent_MakeAvailable(schema-cpp)
 
 # The flags of this project's own targets. No consumer sees them.
 add_library(mcp_project_options INTERFACE)
@@ -130,7 +130,7 @@ target_sources(
 target_include_directories(mcp PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(
   mcp
-  PUBLIC schemacpp::schemacpp
+  PUBLIC schema-cpp::schema-cpp
   PRIVATE "$<BUILD_INTERFACE:mcp_project_options>"
 )
 set_target_properties(
@@ -139,7 +139,7 @@ set_target_properties(
 )
 
 # A relocatable package: find_package(mcp-in-cpp) gives mcp::mcp, and finds
-# schemacpp for it. <mcp/httplib.hpp> is installed too; it needs cpp-httplib
+# schema-cpp for it. <mcp/httplib.hpp> is installed too; it needs cpp-httplib
 # only in a program that includes it.
 if(MCP_INSTALL)
   include(GNUInstallDirs)

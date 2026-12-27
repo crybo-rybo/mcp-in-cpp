@@ -802,7 +802,8 @@ TEST_CASE("request ids are unique across threads") {
 namespace declared {
 
 [[= mcp::tool{"Give the outlook for a city"}]] std::string
-    outlook(std::string city = "Oslo", std::int32_t days = 2);
+    outlook([[= mcp::skip_null]] std::optional<std::string> city,
+            [[= mcp::skip_null]] std::optional<std::int32_t> days);
 
 } // namespace declared
 

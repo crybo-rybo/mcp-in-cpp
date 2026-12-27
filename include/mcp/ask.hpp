@@ -75,11 +75,13 @@ enum class Need : std::uint8_t { elicitation, sampling, roots };
 // Whether the client of the call that `context` serves can be asked this.
 [[nodiscard]] bool can_ask(const Context& context, Need need) noexcept;
 
-// The JSON Schema of a form: a flat object of the fields of `Form`.
+// The JSON Schema of a form: a flat object of the fields of `Form`, in
+// declaration order.
 template <typename Form> std::string form_schema() {
   std::string properties;
   std::string required;
-  for (const schemacpp::FieldDescriptor& field : schemacpp::fields_v<Form>) {
+  for (const std::size_t position : schemacpp::declaration_order_v<Form>) {
+    const schemacpp::FieldDescriptor& field = schemacpp::fields_v<Form>[position];
     if (!properties.empty()) {
       properties += ',';
     }

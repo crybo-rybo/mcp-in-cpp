@@ -40,8 +40,9 @@ struct Forecast {
 }
 
 [[= mcp::tool{"Give the outlook for a city"}]] inline std::string
-    outlook(std::string city = "Oslo", const std::int32_t days = 2) {
-  return city + " for " + std::to_string(days) + " days";
+    outlook([[= mcp::skip_null]] std::optional<std::string> city,
+            [[= mcp::skip_null]] std::optional<std::int32_t> days) {
+  return city.value_or("Oslo") + " for " + std::to_string(days.value_or(2)) + " days";
 }
 
 struct Window {

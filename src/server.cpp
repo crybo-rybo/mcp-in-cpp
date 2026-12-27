@@ -4,6 +4,7 @@
 #include "wire.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -276,13 +277,40 @@ constexpr std::string_view tool_failed = "the tool failed";
 
 // A message's result object as JSON text, or nothing when the value holds a
 // string that is not UTF-8, which only a server's or a tool's own text can be.
+// Embedded Json keeps its author's key order and drops whitespace between
+// tokens, so schemas stay in declaration order and every message is one line.
 template <typename Value>
 [[nodiscard]] std::optional<std::string> encoded(const Value& value) {
-  schemacpp::Result<Json> json = schemacpp::encode_verbatim(value);
+  schemacpp::Result<Json> json = schemacpp::encode(value);
   if (!json) {
     return std::nullopt;
   }
   return std::move(json->text);
+}
+
+template <typename Body>
+[[nodiscard]] std::optional<std::string>
+encoded_result(const Body& body, const bool modern, const wire::ResultMeta& meta) {
+  if (!modern) {
+    return encoded(body);
+  }
+  return encoded(wire::Complete<Body>{.body = body, .meta = meta});
+}
+
+template <typename Body>
+[[nodiscard]] std::optional<std::string>
+encoded_cacheable(const Body& body, const bool modern, const wire::ResultMeta& meta,
+                  const std::int64_t ttl_ms) {
+  if (!modern) {
+    return encoded(body);
+  }
+  return encoded(wire::Complete<wire::Cacheable<Body>>{
+      .body = {.body = body, .ttl_ms = ttl_ms}, .meta = meta});
+}
+
+[[nodiscard]] std::optional<std::string_view>
+optional_view(const std::optional<std::string>& text) noexcept {
+  return text.has_value() ? std::optional<std::string_view>{*text} : std::nullopt;
 }
 
 [[nodiscard]] bool is_request_id(const JsonView& id) noexcept {
@@ -314,23 +342,24 @@ legacy_version_named(const std::string_view version) noexcept {
   return nullptr;
 }
 
-[[nodiscard]] std::vector<std::string> supported_versions() {
-  std::vector<std::string> versions{std::string{modern_protocol_version}};
-  for (const std::string_view version : legacy_protocol_versions) {
-    versions.emplace_back(version);
-  }
-  return versions;
-}
+constexpr std::array<std::string_view, 1 + std::size(legacy_protocol_versions)>
+    all_supported_versions = [] {
+      std::array<std::string_view, 1 + std::size(legacy_protocol_versions)> versions{};
+      versions[0] = modern_protocol_version;
+      for (std::size_t index = 0; index < std::size(legacy_protocol_versions);
+           ++index) {
+        versions[index + 1] = legacy_protocol_versions[index];
+      }
+      return versions;
+    }();
 
 // What a tool's text content says: a string as it is, and any other value as
 // its JSON.
-[[nodiscard]] std::string content_text(const Json& result) {
-  if (result.text.starts_with('"')) {
-    const schemacpp::Result<JsonView> view = JsonView::parse(result);
-    if (view) {
-      if (const std::optional<std::string_view> text = view->string()) {
-        return std::string{*text};
-      }
+[[nodiscard]] std::string content_text(const Json& result,
+                                       const std::optional<JsonKind> kind) {
+  if (!kind.has_value() || *kind == JsonKind::string) {
+    if (schemacpp::Result<std::string> text = schemacpp::decode<std::string>(result)) {
+      return std::move(*text);
     }
   }
   return result.text;
@@ -366,7 +395,7 @@ void Progress::report(const double progress, std::optional<double> total,
       .message = std::nullopt,
   };
   if (!message.empty()) {
-    params.message = std::string{message};
+    params.message = message;
   }
   std::optional<std::string> text = encoded(params);
   if (!text && params.message.has_value()) {
@@ -660,7 +689,10 @@ Server& Server::add_bound(std::vector<schemacpp::BoundTool<Context>> tools,
       tools[position].output_schema.reset();
     }
     content_.push_back(found.content);
-    info_.push_back({.title = std::string{found.info.title.view()},
+    std::string tool_title = !found.info.title.view().empty()
+                                 ? std::string{found.info.title.view()}
+                                 : tools[position].title.value_or(std::string{});
+    info_.push_back({.title = std::move(tool_title),
                      .read_only = found.info.read_only.value(),
                      .destructive = found.info.destructive.value(),
                      .idempotent = found.info.idempotent.value(),
@@ -777,7 +809,7 @@ void Server::write_resource_lists() {
   std::vector<wire::Resource> fixed;
   std::vector<wire::Resource> templates;
   const auto optional_text = [](const std::string& text) {
-    return text.empty() ? std::nullopt : std::optional<std::string>{text};
+    return text.empty() ? std::nullopt : std::optional<std::string_view>{text};
   };
   for (const BoundResource& resource : resources_) {
     wire::Resource entry{.uri = std::nullopt,
@@ -788,20 +820,20 @@ void Server::write_resource_lists() {
                          .mime_type = optional_text(resource.mime_type)};
     if (resource.is_template) {
       entry.uri_template = resource.uri;
-      templates.push_back(std::move(entry));
+      templates.push_back(entry);
     } else {
       entry.uri = resource.uri;
-      fixed.push_back(std::move(entry));
+      fixed.push_back(entry);
     }
   }
-  schemacpp::Result<Json> fixed_text = schemacpp::encode_verbatim(fixed);
-  schemacpp::Result<Json> template_text = schemacpp::encode_verbatim(templates);
+  schemacpp::Result<Json> fixed_text = schemacpp::encode(fixed);
+  schemacpp::Result<Json> template_text = schemacpp::encode(templates);
   if (!fixed_text || !template_text) {
     problem_ = fixed_text ? template_text.error() : fixed_text.error();
     return;
   }
-  resource_list_ = std::move(fixed_text->text);
-  template_list_ = std::move(template_text->text);
+  resource_list_ = std::move(*fixed_text);
+  template_list_ = std::move(*template_text);
 }
 
 void Server::write_prompt_list() {
@@ -822,17 +854,17 @@ void Server::write_prompt_list() {
           {.name = argument.name,
            .description = argument.description.empty()
                               ? std::nullopt
-                              : std::optional<std::string>{argument.description},
+                              : std::optional<std::string_view>{argument.description},
            .required = argument.required});
     }
     list.push_back(std::move(entry));
   }
-  schemacpp::Result<Json> text = schemacpp::encode_verbatim(list);
+  schemacpp::Result<Json> text = schemacpp::encode(list);
   if (!text) {
     problem_ = text.error();
     return;
   }
-  prompt_list_ = std::move(text->text);
+  prompt_list_ = std::move(*text);
 }
 
 bool Server::offers_completion() const noexcept {
@@ -880,6 +912,8 @@ void Server::write_tool_lists() {
   std::vector<wire::Tool> legacy;
   legacy_structured_.clear();
   const std::span<const schemacpp::BoundTool<Context>> tools = tools_.tools();
+  modern.reserve(tools.size());
+  legacy.reserve(tools.size());
   const ToolInfo none{};
   for (std::size_t position = 0; position < tools.size(); ++position) {
     const schemacpp::BoundTool<Context>& tool = tools[position];
@@ -892,36 +926,41 @@ void Server::write_tool_lists() {
                                           .idempotent_hint = info.idempotent,
                                           .open_world_hint = info.open_world};
     }
-    modern.push_back(
-        {.name = tool.name,
-         .title = info.title.empty() ? std::nullopt : std::optional{info.title},
-         .description = tool.description,
-         .input_schema = tool.input_schema,
-         .output_schema = tool.output_schema,
-         .annotations = annotations});
+    const std::optional<std::string_view> title =
+        info.title.empty() ? std::nullopt : std::optional<std::string_view>{info.title};
+    modern.push_back({.name = tool.name,
+                      .title = title,
+                      .description = tool.description,
+                      .input_schema = tool.input_schema,
+                      .output_schema = tool.output_schema,
+                      .annotations = annotations});
     // Before 2026-07-28 an output schema had to describe an object, and
     // structured content had to be one.
     const bool structured =
-        tool.output_schema.has_value() && describes_an_object(*tool.output_schema);
+        tool.output_schema.has_value() &&
+        (tool.output_kind.has_value() ? *tool.output_kind == JsonKind::object
+                                      : describes_an_object(*tool.output_schema));
     legacy_structured_.push_back(structured);
-    legacy.push_back(modern.back());
-    if (!structured) {
-      legacy.back().output_schema.reset();
-    }
+    legacy.push_back({.name = tool.name,
+                      .title = title,
+                      .description = tool.description,
+                      .input_schema = tool.input_schema,
+                      .output_schema = structured ? tool.output_schema : std::nullopt,
+                      .annotations = annotations});
   }
-  schemacpp::Result<Json> modern_text = schemacpp::encode_verbatim(modern);
-  schemacpp::Result<Json> legacy_text = schemacpp::encode_verbatim(legacy);
+  schemacpp::Result<Json> modern_text = schemacpp::encode(modern);
+  schemacpp::Result<Json> legacy_text = schemacpp::encode(legacy);
   if (!modern_text || !legacy_text) {
     // A name, a description, or a schema written by hand is not valid.
     if (!problem_.has_value()) {
       problem_ = modern_text ? legacy_text.error() : modern_text.error();
     }
-    modern_tool_list_ = "[]";
-    legacy_tool_list_ = "[]";
+    modern_tool_list_ = {.text = "[]"};
+    legacy_tool_list_ = {.text = "[]"};
     return;
   }
-  modern_tool_list_ = std::move(modern_text->text);
-  legacy_tool_list_ = std::move(legacy_text->text);
+  modern_tool_list_ = std::move(*modern_text);
+  legacy_tool_list_ = std::move(*legacy_text);
 }
 
 void Server::log_line(const std::string_view line) const {
@@ -1063,7 +1102,7 @@ std::optional<std::string> Connection::dispatch(Request& request,
                                    "request"}));
       }
       const std::optional<std::string> data = encoded(wire::UnsupportedVersionData{
-          .supported = supported_versions(), .requested = std::string{*requested}});
+          .supported = all_supported_versions, .requested = *requested});
       if (!data.has_value()) {
         return request.internal_error();
       }
@@ -1152,7 +1191,7 @@ std::string Connection::subscribe(const Request& request, const bool subscribing
   }
   if (subscribing && find_resource(server_->resources_, *uri) == nullptr) {
     const std::optional<std::string> data =
-        encoded(wire::ResourceNotFoundData{.uri = std::string{*uri}});
+        encoded(wire::ResourceNotFoundData{.uri = *uri});
     return request.error(wire::resource_not_found, "Resource not found",
                          data.value_or(std::string{}));
   }
@@ -1230,10 +1269,10 @@ std::string Connection::initialize(const Request& request) {
   const std::string_view chosen =
       known != nullptr ? *known : legacy_protocol_versions[0];
   const std::optional<std::string> result = encoded(wire::InitializeResult{
-      .protocol_version = std::string{chosen},
+      .protocol_version = chosen,
       .capabilities = server_->capabilities(),
       .server_info = {.name = server_->name_, .version = server_->version_},
-      .instructions = server_->instructions_,
+      .instructions = optional_view(server_->instructions_),
   });
   if (!result.has_value()) {
     return request.internal_error();
@@ -1257,15 +1296,13 @@ std::string_view Connection::legacy_version() const noexcept {
 }
 
 std::string Connection::discover(const Request& request) const {
-  const std::optional<std::string> result = encoded(wire::DiscoverResult{
-      .meta = {.server_info = {.name = server_->name_, .version = server_->version_}},
-      .result_type = "complete",
-      .supported_versions = supported_versions(),
-      .capabilities = server_->capabilities(),
-      .instructions = server_->instructions_,
-      .ttl_ms = server_->list_ttl_.count(),
-      .cache_scope = wire::CacheScope::public_,
-  });
+  const std::optional<std::string> result = encoded_cacheable(
+      wire::DiscoverResult{
+          .supported_versions = all_supported_versions,
+          .capabilities = server_->capabilities(),
+          .instructions = optional_view(server_->instructions_),
+      },
+      true, server_->result_meta(), server_->list_ttl_.count());
   return result.has_value() ? request.result(*result) : request.internal_error();
 }
 
@@ -1274,17 +1311,10 @@ std::string Connection::list_tools(const Request& request) const {
     // The whole list is one page, so the server has handed out no cursor.
     return request.error(wire::invalid_params, "Invalid params: unknown cursor");
   }
-  const std::optional<std::string> result =
-      request.modern ? encoded(wire::ListToolsResult{
-                           .meta = {.server_info = {.name = server_->name_,
-                                                    .version = server_->version_}},
-                           .result_type = "complete",
-                           .tools = Json{.text = server_->modern_tool_list_},
-                           .ttl_ms = server_->list_ttl_.count(),
-                           .cache_scope = wire::CacheScope::public_,
-                       })
-                     : encoded(wire::LegacyListToolsResult{
-                           .tools = Json{.text = server_->legacy_tool_list_}});
+  const std::optional<std::string> result = encoded_cacheable(
+      wire::ToolList{.tools = request.modern ? server_->modern_tool_list_
+                                             : server_->legacy_tool_list_},
+      request.modern, server_->result_meta(), server_->list_ttl_.count());
   return result.has_value() ? request.result(*result) : request.internal_error();
 }
 
@@ -1321,11 +1351,6 @@ std::string Connection::call_tool(const Request& request, const Notify& notify) 
   const Context context = context_of(request, call, notify);
 
   wire::CallToolResult reply{};
-  if (request.modern) {
-    reply.meta = wire::ResultMeta{
-        .server_info = {.name = server_->name_, .version = server_->version_}};
-    reply.result_type = "complete";
-  }
   // A text block that is not UTF-8 is the tool's own fault, and a failure.
   bool written = true;
   const auto say = [&reply, &written](const std::string_view text) {
@@ -1365,7 +1390,7 @@ std::string Connection::call_tool(const Request& request, const Notify& notify) 
                             (request.modern || server_->legacy_structured_[position]);
     // A tool that returns nothing answers `{}`, which says nothing to a model.
     if (tool->output_schema.has_value() || result->text != "{}") {
-      say(content_text(*result));
+      say(content_text(*result, tool->output_kind));
     }
     if (structured) {
       reply.structured_content = std::move(*result);
@@ -1380,13 +1405,15 @@ std::string Connection::call_tool(const Request& request, const Notify& notify) 
     failed(tool_failed);
   }
 
-  std::optional<std::string> text = written ? encoded(reply) : std::nullopt;
+  const wire::ResultMeta meta = server_->result_meta();
+  std::optional<std::string> text =
+      written ? encoded_result(reply, request.modern, meta) : std::nullopt;
   if (!text.has_value()) {
     // The tool's own message is not UTF-8.
     server_->log_line(
         join({"tool ", tool->name, " answered with text that is not UTF-8"}));
     failed(tool_failed);
-    text = encoded(reply);
+    text = encoded_result(reply, request.modern, meta);
   }
   return text.has_value() ? request.result(*text) : request.internal_error();
 }
@@ -1591,31 +1618,15 @@ std::string Connection::list_resources(const Request& request,
   if (request.param("cursor").has_value()) {
     return request.error(wire::invalid_params, "Invalid params: unknown cursor");
   }
-  std::optional<wire::ResultMeta> meta;
-  std::optional<std::string> result_type;
-  std::optional<std::int64_t> ttl;
-  std::optional<wire::CacheScope> scope;
-  if (request.modern) {
-    meta = server_->result_meta();
-    result_type = "complete";
-    ttl = server_->list_ttl_.count();
-    scope = wire::CacheScope::public_;
-  }
   const std::optional<std::string> result =
-      templates ? encoded(wire::ListResourceTemplatesResult{
-                      .meta = std::move(meta),
-                      .result_type = std::move(result_type),
-                      .resource_templates = Json{.text = server_->template_list_},
-                      .ttl_ms = ttl,
-                      .cache_scope = scope,
-                  })
-                : encoded(wire::ListResourcesResult{
-                      .meta = std::move(meta),
-                      .result_type = std::move(result_type),
-                      .resources = Json{.text = server_->resource_list_},
-                      .ttl_ms = ttl,
-                      .cache_scope = scope,
-                  });
+      templates
+          ? encoded_cacheable(wire::ResourceTemplateList{.resource_templates =
+                                                             server_->template_list_},
+                              request.modern, server_->result_meta(),
+                              server_->list_ttl_.count())
+          : encoded_cacheable(wire::ResourceList{.resources = server_->resource_list_},
+                              request.modern, server_->result_meta(),
+                              server_->list_ttl_.count());
   return result.has_value() ? request.result(*result) : request.internal_error();
 }
 
@@ -1631,7 +1642,7 @@ std::string Connection::read_resource(const Request& request,
   // it, the revisions gave it a code of its own.
   const auto not_found = [&](const std::string_view message) {
     const std::optional<std::string> data =
-        encoded(wire::ResourceNotFoundData{.uri = std::string{*uri}});
+        encoded(wire::ResourceNotFoundData{.uri = *uri});
     return request.error(request.modern ? wire::invalid_params
                                         : wire::resource_not_found,
                          message, data.value_or(std::string{}));
@@ -1677,18 +1688,9 @@ std::string Connection::read_resource(const Request& request,
     return request.internal_error();
   }
 
-  wire::ReadResourceResult reply{.meta = std::nullopt,
-                                 .result_type = std::nullopt,
-                                 .contents = std::move(*contents),
-                                 .ttl_ms = std::nullopt,
-                                 .cache_scope = std::nullopt};
-  if (request.modern) {
-    reply.meta = server_->result_meta();
-    reply.result_type = "complete";
-    reply.ttl_ms = server_->list_ttl_.count();
-    reply.cache_scope = wire::CacheScope::public_;
-  }
-  const std::optional<std::string> result = encoded(reply);
+  const std::optional<std::string> result =
+      encoded_cacheable(wire::ReadResourceResult{.contents = *contents}, request.modern,
+                        server_->result_meta(), server_->list_ttl_.count());
   if (!result.has_value()) {
     server_->log_line(join({"resource ", found->uri, " holds text that is not UTF-8"}));
     return request.internal_error();
@@ -1700,18 +1702,9 @@ std::string Connection::list_prompts(const Request& request) const {
   if (request.param("cursor").has_value()) {
     return request.error(wire::invalid_params, "Invalid params: unknown cursor");
   }
-  wire::ListPromptsResult reply{.meta = std::nullopt,
-                                .result_type = std::nullopt,
-                                .prompts = Json{.text = server_->prompt_list_},
-                                .ttl_ms = std::nullopt,
-                                .cache_scope = std::nullopt};
-  if (request.modern) {
-    reply.meta = server_->result_meta();
-    reply.result_type = "complete";
-    reply.ttl_ms = server_->list_ttl_.count();
-    reply.cache_scope = wire::CacheScope::public_;
-  }
-  const std::optional<std::string> result = encoded(reply);
+  const std::optional<std::string> result = encoded_cacheable(
+      wire::PromptList{.prompts = server_->prompt_list_}, request.modern,
+      server_->result_meta(), server_->list_ttl_.count());
   return result.has_value() ? request.result(*result) : request.internal_error();
 }
 
@@ -1766,18 +1759,13 @@ std::string Connection::get_prompt(const Request& request, const Notify& notify)
     return request.internal_error();
   }
 
-  wire::GetPromptResult reply{.meta = std::nullopt,
-                              .result_type = std::nullopt,
-                              .description = std::nullopt,
-                              .messages = std::move(*messages)};
-  if (!found->description.empty()) {
-    reply.description = found->description;
-  }
-  if (request.modern) {
-    reply.meta = server_->result_meta();
-    reply.result_type = "complete";
-  }
-  const std::optional<std::string> result = encoded(reply);
+  const wire::GetPromptResult reply{
+      .description = found->description.empty()
+                         ? std::nullopt
+                         : std::optional<std::string_view>{found->description},
+      .messages = *messages};
+  const std::optional<std::string> result =
+      encoded_result(reply, request.modern, server_->result_meta());
   if (!result.has_value()) {
     server_->log_line(join({"prompt ", found->name, " wrote text that is not UTF-8"}));
     return request.internal_error();
@@ -1906,16 +1894,12 @@ std::string Connection::complete(const Request& request, const Notify& notify) c
     completion.has_more = true;
   }
 
-  wire::CompleteResult reply{.meta = std::nullopt,
-                             .result_type = std::nullopt,
-                             .completion = {.values = std::move(completion.values),
-                                            .total = completion.total,
-                                            .has_more = completion.has_more}};
-  if (request.modern) {
-    reply.meta = server_->result_meta();
-    reply.result_type = "complete";
-  }
-  const std::optional<std::string> result = encoded(reply);
+  const wire::CompleteResult reply{
+      .completion = {.values = std::move(completion.values),
+                     .total = completion.total,
+                     .has_more = completion.has_more}};
+  const std::optional<std::string> result =
+      encoded_result(reply, request.modern, server_->result_meta());
   if (!result.has_value()) {
     server_->log_line(join({"completion of ", what, target, " argument ", *name,
                             " suggested text that is not UTF-8"}));

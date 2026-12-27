@@ -10,18 +10,19 @@
 #include <stop_token>
 #include <string_view>
 
-// A build that finds an older schemacpp first, such as one a parent project
+// A build that finds an older schema-cpp first, such as one a parent project
 // fetched, fails here with the reason rather than on a missing name.
 static_assert(
-    SCHEMACPP_VERSION_MAJOR > 0 || SCHEMACPP_VERSION_MINOR >= 11,
-    "mcp-in-cpp needs schemacpp 0.11 or newer, but an older one was found "
-    "first. Make the schemacpp your build fetches or installs 0.11 or newer.");
+    SCHEMACPP_VERSION_MAJOR > 0 || SCHEMACPP_VERSION_MINOR >= 12,
+    "mcp-in-cpp needs schema-cpp 0.12 or newer, but an older one was found "
+    "first. Make the schema-cpp your build fetches or installs 0.12 or newer.");
 
 namespace mcp {
 
 // A server's source can spell everything it needs under mcp::. These are
-// schemacpp's own annotations and types, so the schemacpp guide describes
+// schema-cpp's own annotations and types, so the schema-cpp guide describes
 // them.
+using schemacpp::alias;
 using schemacpp::camel_case;
 using schemacpp::check;
 using schemacpp::DecodeOptions;
@@ -29,8 +30,11 @@ using schemacpp::default_on_error;
 using schemacpp::default_tag;
 using schemacpp::deprecated;
 using schemacpp::description;
+using schemacpp::description_of;
 using schemacpp::emit_null;
+using schemacpp::EncodeOptions;
 using schemacpp::Error;
+using schemacpp::extra;
 using schemacpp::fail;
 using schemacpp::flatten;
 using schemacpp::format;
@@ -38,19 +42,27 @@ using schemacpp::ignore_unknown;
 using schemacpp::items;
 using schemacpp::Json;
 using schemacpp::JsonArray;
+using schemacpp::JsonKind;
 using schemacpp::JsonObject;
+using schemacpp::JsonSpelling;
 using schemacpp::kebab_case;
 using schemacpp::keyword;
 using schemacpp::keyword_string;
 using schemacpp::length;
+using schemacpp::literal;
 using schemacpp::multiple_of;
 using schemacpp::name;
+using schemacpp::naming_rule;
+using schemacpp::normalize;
 using schemacpp::pascal_case;
 using schemacpp::pattern;
+using schemacpp::properties;
 using schemacpp::range;
 using schemacpp::rename_all;
 using schemacpp::Result;
+using schemacpp::SchemaMode;
 using schemacpp::screaming_snake_case;
+using schemacpp::skip;
 using schemacpp::skip_null;
 using schemacpp::Status;
 using schemacpp::tag;

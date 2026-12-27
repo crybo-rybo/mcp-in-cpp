@@ -38,8 +38,9 @@ namespace declared {
 [[= mcp::prompt{.description = "Plan a trip", .name = "plan_trip"}]] std::string
     plan(std::string city, std::int32_t days, mcp::Logger logger, bool rainy = false);
 
-[[= mcp::prompt{"Pick a book"}]] std::string pick(std::string genre = "any",
-                                                  std::int32_t count = 1);
+[[= mcp::prompt{"Pick a book"}]] std::string
+    pick([[= mcp::skip_null]] std::optional<std::string> genre,
+         [[= mcp::skip_null]] std::optional<std::int32_t> count);
 
 } // namespace declared
 

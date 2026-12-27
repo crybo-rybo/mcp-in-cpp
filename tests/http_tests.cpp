@@ -201,14 +201,14 @@ TEST_CASE("a value written over several lines is sent on one line of its event")
            "\"io.modelcontextprotocol/clientCapabilities\":{}}}}");
   CHECK(response.status == 200);
   CHECK(response.header("Content-Type") == "text/event-stream");
-  CHECK(response.body ==
-        "event: message\r\ndata: "
-        R"({"jsonrpc":"2.0","method":"notifications/progress",)"
-        R"("params":{"progress":1,"progressToken":"t","total":1}})"
-        "\r\n\r\nevent: message\r\ndata: " +
-            called("1", text_content(R"({\"value\":{\r\n  \"a\": 1\n}})", false),
-                   R"({"value":{    "a": 1 }})") +
-            "\r\n\r\n");
+  CHECK(response.body == "event: message\r\ndata: "
+                         R"({"jsonrpc":"2.0","method":"notifications/progress",)"
+                         R"("params":{"progress":1,"progressToken":"t","total":1}})"
+                         "\r\n\r\nevent: message\r\ndata: " +
+                             called("1",
+                                    text_content(R"({\"value\":{\"a\":1}})", false),
+                                    R"({"value":{"a":1}})") +
+                             "\r\n\r\n");
 }
 
 TEST_CASE("the routing headers must match the body") {
