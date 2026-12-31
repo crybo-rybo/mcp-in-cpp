@@ -122,9 +122,23 @@ model. A tool can also return `mcp::Content` (text, images, audio, or links to
 resources), or nothing at all.
 
 Register a single function with `server.add<^^forecast>()`, or every annotated
-function in a namespace with `server.add<^^weather>()`. Pass
-`mcp::SchemaMode::strict` (`server.add<^^weather, mcp::SchemaMode::strict>()`)
-to emit strict schemas for Claude and OpenAI.
+function in a namespace with `server.add<^^weather>()`.
+
+### Choose an input schema
+
+With schema-cpp 0.12, a tool can have one default argument, like `days = 1` above.
+For several defaults, take a single struct with member initializers. Callers
+can then omit any of those fields independently.
+
+For strict tool use with Claude or OpenAI, change the calculator's registration
+to `server.add<^^add, mcp::SchemaMode::strict>()`. This option was added after
+v0.4.1. Strict mode requires every input field and rejects C++ default
+arguments. A struct member initializer gives the model a suggested default
+in the field description.
+
+Keep the default mode for tools that use `x-mcp-header` for HTTP routing.
+Strict mode moves that keyword into the field description, so clients lose
+the instruction to send the header.
 
 ### Tell the host what a tool does
 
