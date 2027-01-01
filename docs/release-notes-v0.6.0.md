@@ -16,18 +16,21 @@ into `schemacpp::BoundTool<>` batches for `schema-cpp` consumers, while keeping
 
 ## Added
 
-- **Bind selected MCP client tools for `schema-cpp` consumers
-  (`<mcp/bind_tools.hpp>`).** `mcp::bind_tools(std::shared_ptr<mcp::Client>,
-  mcp::BindToolsOptions)` discovers a connected client's tools once (across
-  pagination pages) and returns a `std::vector<schemacpp::BoundTool<>>` ready
-  for `schemacpp::ToolSet<>::make(...)`. Supports optional exposed-name
-  `prefix` (while dispatching under the original server name), optional
-  `allowlist` (omit to bind all tools; pass an empty vector to bind none), and
-  forwarded `call_options` (timeouts, cancellation, progress). Preserves tool
-  descriptions, titles, input/output schemas, and result semantics (structured
-  content when present, newline-separated text as a JSON string, `{}` for empty
-  results, a fixed notice for non-text-only blocks, tool errors surfaced in
-  `model_message`, and client diagnostics kept in `Error::message`). (#54)
+- **Bind selected MCP client tools for `schema-cpp` consumers.** Include
+  `<mcp/bind_tools.hpp>` and call `mcp::bind_tools` with a shared client.
+  It discovers tools across all pages and returns
+  `mcp::Reply<std::vector<schemacpp::BoundTool<>>>`. Check the reply before
+  passing the batch to `schemacpp::ToolSet<>::make`. Each handler retains
+  the client. Keep borrowed servers, streams, and callback state alive. (#54)
+- **Select tools and control calls.** Use `mcp::BindToolsOptions::allowlist`
+  to select original server names. Omit it to expose all tools or pass an
+  empty vector to expose none. A `prefix` changes only the exposed names.
+  Discovery and invocation both use `call_options` for timeouts, cancellation,
+  and progress.
+- **Handle results and errors.** Handlers prefer structured content. Otherwise
+  they join text blocks with newlines and return a JSON string. Empty results
+  yield `{}`, and non-text content alone yields a fixed notice. Tool errors
+  expose their text in `model_message`. Client diagnostics stay in `Error::message`.
 - **Installed-package `bind_tools` consumer check.** `tests/install` now
   exercises `<mcp/bind_tools.hpp>` alongside `<mcp/mcp.hpp>` against the
   installed `mcp-in-cpp 0.6` package, and `scripts/install-check.sh` verifies
@@ -37,7 +40,7 @@ into `schemacpp::BoundTool<>` batches for `schema-cpp` consumers, while keeping
 
 - Update `FetchContent` pins to `GIT_TAG v0.6.0` or installed package lookups
   to `find_package(mcp-in-cpp 0.6 REQUIRED)`.
-- Keep `schema-cpp` 0.12 (`v0.12.0` or compatible `0.12.x`); it already
+- Keep `schema-cpp` 0.12 (`v0.12.0` or compatible `0.12.x`). It already
   provides `<schemacpp/bound_tool.hpp>`.
 
 ## Requirements
