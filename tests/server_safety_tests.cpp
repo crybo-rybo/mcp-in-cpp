@@ -218,9 +218,9 @@ static_assert(
     "mcp::Server::add(): namespace safety::empty has no visible function carrying "
     "mcp::tool, mcp::resource or mcp::prompt; check that its annotated declarations "
     "are visible in this translation unit");
-static_assert(mcp::detail::entity_diagnostic(^^safety::not_callable)
-                  .find("is neither a namespace nor a function") !=
-              std::string_view::npos);
+static_assert(
+    mcp::detail::entity_diagnostic(^^safety::not_callable) ==
+    "mcp::Server::add(): safety::not_callable is neither a namespace nor a function");
 
 class CaptureResponse final : public mcp::HttpResponse {
 public:
