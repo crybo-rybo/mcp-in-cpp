@@ -76,9 +76,9 @@ include(FetchContent)
 FetchContent_Declare(
   mcp-in-cpp
   GIT_REPOSITORY https://github.com/crybo-rybo/mcp-in-cpp.git
-  GIT_TAG v0.5.0
+  GIT_TAG v0.6.0
   GIT_SHALLOW TRUE
-  FIND_PACKAGE_ARGS 0.5 CONFIG
+  FIND_PACKAGE_ARGS 0.6 CONFIG
 )
 FetchContent_MakeAvailable(mcp-in-cpp)
 
@@ -88,7 +88,7 @@ target_link_libraries(calculator PRIVATE mcp::mcp)
 
 Linking `mcp::mcp` turns on C++26 and `-freflection` for your target. Running
 `./calculator` on its own waits on `stdin` for JSON-RPC requests (`stdout` is
-reserved for the protocol). `GIT_TAG v0.5.0` targets the published `v0.5.0`
+reserved for the protocol). `GIT_TAG v0.6.0` targets the published `v0.6.0`
 release; when working from a checkout of this repository (or before a tag is
 published), pass `-DFETCHCONTENT_SOURCE_DIR_MCP-IN-CPP="$PWD"` as shown in
 [`examples/calculator/`](examples/calculator/).
@@ -674,7 +674,7 @@ Then configure your project with `-DCMAKE_PREFIX_PATH="$PWD/build/mcp-prefix"`
 and use `find_package`:
 
 ```cmake
-find_package(mcp-in-cpp 0.5 REQUIRED)
+find_package(mcp-in-cpp 0.6 REQUIRED)
 target_link_libraries(calculator PRIVATE mcp::mcp)
 ```
 
@@ -693,7 +693,7 @@ lists every type and annotation that you can use in a tool. It is fetched
 automatically unless `find_package` finds an installed schema-cpp 0.12.
 
 mcp-in-cpp is pre-1.0, so a minor release may change the API. See the
-[v0.5.0 release notes](docs/release-notes-v0.5.0.md) and
+[v0.6.0 release notes](docs/release-notes-v0.6.0.md) and
 [GitHub releases](https://github.com/crybo-rybo/mcp-in-cpp/releases) for what
 changed.
 
