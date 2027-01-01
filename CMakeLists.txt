@@ -103,6 +103,7 @@ add_library(
   STATIC
   src/answer.cpp
   src/ask.cpp
+  src/bind_tools.cpp
   src/binding.cpp
   src/client.cpp
   src/content.cpp

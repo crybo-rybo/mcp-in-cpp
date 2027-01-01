@@ -16,6 +16,7 @@ include(Catch)
 add_executable(
   mcp_tests
   ask_tests.cpp
+  bind_tools_tests.cpp
   client_ask_tests.cpp
   client_feature_tests.cpp
   client_stdio_tests.cpp
