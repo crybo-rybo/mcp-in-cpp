@@ -56,7 +56,26 @@ namespace hand {
 // Bound by hand below, which reads no annotation but mcp::tool.
 [[= mcp::tool{"Look a word up"}]] inline void lookup() {}
 
+[[ = mcp::tool{"Check status"},
+   = mcp::title{"Status check"} ]] inline void check_status() {}
+
 } // namespace hand
+
+namespace titled_by_schema {
+
+[[ = mcp::tool{"Ping the server"}, = mcp::title{"Ping"} ]] inline void ping() {}
+
+[[
+  = mcp::tool{"Inspect state"}, = mcp::title{"Inspect"},
+  = mcp::tool_info{.read_only = true}
+]] inline void inspect() {}
+
+[[
+  = mcp::tool{"Reset state"}, = mcp::title{"Schema title"},
+  = mcp::tool_info{.title = "Info title", .destructive = true}
+]] inline void reset() {}
+
+} // namespace titled_by_schema
 
 namespace wrong {
 
@@ -396,4 +415,25 @@ TEST_CASE("a client passes over annotations that are malformed or unknown") {
   // The annotations stay as the server wrote them.
   REQUIRE((*tools)[0].annotations.has_value());
   CHECK((*tools)[0].annotations->text == R"("read only")");
+}
+
+TEST_CASE("mcp::title sets a tool's title and combines with mcp::tool_info") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^titled_by_schema>();
+  server.add(schemacpp::bind<^^hand::check_status, mcp::Context>());
+  REQUIRE(server.status());
+
+  for (const mcp::Era era : eras) {
+    INFO(static_cast<int>(era));
+    CHECK(infos(server, era) == std::vector<mcp::ToolInfo>{
+                                    {.title = "Ping"},
+                                    {.title = "Inspect", .read_only = true},
+                                    {.title = "Info title", .destructive = true},
+                                    {.title = "Status check"},
+                                });
+  }
+
+  // Server::annotate() still overrides a title from mcp::title.
+  server.annotate("ping", {.title = "Override"});
+  CHECK(infos(server, mcp::Era::modern)[0] == mcp::ToolInfo{.title = "Override"});
 }

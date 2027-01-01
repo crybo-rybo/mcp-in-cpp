@@ -220,7 +220,7 @@ Answered<std::string> write_form(const Answer<Json>& answer,
     }
     result.content = Json{.text = with_defaults(*text, schema)};
   }
-  schemacpp::Result<Json> encoded = schemacpp::encode_verbatim(result);
+  schemacpp::Result<Json> encoded = schemacpp::encode(result);
   if (!encoded) {
     return unsendable(handler, encoded.error().message);
   }
@@ -307,14 +307,12 @@ Answered<std::string> write_sampling(const SamplingResult& result, const bool se
   if (!content) {
     return unsendable(handler, content.error().message);
   }
-  schemacpp::Result<Json> encoded =
-      schemacpp::encode_verbatim(wire::CreateMessageResult{
-          .content = std::move(*content),
-          .model = result.model,
-          .role = result.role,
-          .stop_reason = result.stop_reason.empty()
-                             ? std::nullopt
-                             : std::optional{result.stop_reason}});
+  schemacpp::Result<Json> encoded = schemacpp::encode(wire::CreateMessageResult{
+      .content = std::move(*content),
+      .model = result.model,
+      .role = result.role,
+      .stop_reason = result.stop_reason.empty() ? std::nullopt
+                                                : std::optional{result.stop_reason}});
   if (!encoded) {
     return unsendable(handler, encoded.error().message);
   }

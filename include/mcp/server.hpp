@@ -251,16 +251,18 @@ public:
   /// order, or one function that is any of them.
   ///
   /// A tool carries mcp::tool and follows the rules of schemacpp::bind(), with
-  /// mcp::Context as the call context; mcp::tool_info beside it gives it a
-  /// title and hints. A resource carries mcp::resource and a
+  /// mcp::Context as the call context; mcp::title or mcp::tool_info beside it
+  /// gives it a title and hints. A resource carries mcp::resource and a
   /// prompt mcp::prompt; their parameters follow the same rules, and
   /// mcp::completes on one names what suggests its values.
   /// @tparam Entity Reflection of a namespace or of a function.
+  /// @tparam Mode Schema form for bound tools (standard, compact, or strict).
   /// @tparam Tools, Resources, Prompts Leave defaulted: the functions as the
   /// calling translation unit sees them.
   /// @param options What tool argument decoding accepts beyond strict rules;
   /// strict by default.
-  template <std::meta::info Entity, typename Tools = typename
+  template <std::meta::info Entity, SchemaMode Mode = SchemaMode::standard,
+            typename Tools = typename
             [:schemacpp::tools_of(Entity, ^^Context):], typename Resources = typename
             [:detail::entries_of(Entity, ^^resource):], typename Prompts = typename
             [:detail::entries_of(Entity, ^^prompt):]>
@@ -278,7 +280,7 @@ public:
         if constexpr (detail::has_tools(Entity)) {
           static constexpr std::span<const detail::tool_facts> facts =
               std::define_static_array(detail::facts_of(Entity));
-          add_bound(schemacpp::bind<Entity, Context, Tools>(options), facts);
+          add_bound(schemacpp::bind<Entity, Mode, Context, Tools>(options), facts);
         }
         add(detail::bind_resources(Resources{}));
         add(detail::bind_prompts(Prompts{}));
@@ -291,18 +293,19 @@ public:
   /// shared object, each in declaration order. The object lives as long as the
   /// server does, and every call reaches it, so its members share its state.
   ///
-  /// The members follow the rules of add<Entity>(), and the rules schemacpp's
+  /// The members follow the rules of add<Entity>(), and the rules schema-cpp's
   /// bind() has for a toolbox: each is public and not `&&`-qualified, a member
   /// with an explicit object parameter is called on the object, a static one
   /// without it, and a `const` toolbox admits only const members. A class may
   /// have any of the three, but must have one.
+  /// @tparam Mode Schema form for bound tools (standard, compact, or strict).
   /// @tparam Toolbox Class, `const` for a const toolbox.
   /// @tparam Tools, Resources, Prompts Leave defaulted, as for add<Entity>().
   /// @param toolbox Toolbox to share. A null pointer adds nothing and makes
   /// the server's status() fail.
   /// @param options What tool argument decoding accepts beyond strict rules;
   /// strict by default.
-  template <typename Toolbox, typename Tools = typename
+  template <SchemaMode Mode, typename Toolbox, typename Tools = typename
             [:schemacpp::toolbox_tools_of(^^Toolbox, ^^Context):], typename Resources =
                                                                        typename
             [:detail::entries_of(^^Toolbox, ^^resource):], typename Prompts = typename
@@ -323,12 +326,24 @@ public:
       if constexpr (detail::has_tools(^^Toolbox)) {
         static constexpr std::span<const detail::tool_facts> facts =
             std::define_static_array(detail::facts_of(^^Toolbox));
-        add_bound(schemacpp::bind<Context, Toolbox, Tools>(toolbox, options), facts);
+        add_bound(schemacpp::bind<Mode, Context, Toolbox, Tools>(toolbox, options),
+                  facts);
       }
       add(detail::bind_resources<Toolbox>(Resources{}, toolbox));
       add(detail::bind_prompts<Toolbox>(Prompts{}, toolbox));
     }
     return *this;
+  }
+
+  /// Adds a toolbox using SchemaMode::standard for its tools.
+  template <typename Toolbox, typename Tools = typename
+            [:schemacpp::toolbox_tools_of(^^Toolbox, ^^Context):], typename Resources =
+                                                                       typename
+            [:detail::entries_of(^^Toolbox, ^^resource):], typename Prompts = typename
+            [:detail::entries_of(^^Toolbox, ^^prompt):]>
+  Server& add(std::shared_ptr<Toolbox> toolbox, const DecodeOptions& options = {}) {
+    return add<SchemaMode::standard, Toolbox, Tools, Resources, Prompts>(
+        std::move(toolbox), options);
   }
 
   /// Adds a tool that is already bound, such as one built by
@@ -474,8 +489,8 @@ private:
   std::optional<schemacpp::Error> problem_{};
   // The `tools` array of a tools/list result, as JSON text, for each era. The
   // legacy list leaves out an output schema that is not an object's.
-  std::string modern_tool_list_{"[]"};
-  std::string legacy_tool_list_{"[]"};
+  Json modern_tool_list_{.text = "[]"};
+  Json legacy_tool_list_{.text = "[]"};
   // For each tool, by its position: whether a legacy client is sent its
   // result as structured content.
   std::vector<bool> legacy_structured_{};
@@ -490,9 +505,9 @@ private:
   // Signs a call's requestState.
   std::string state_key_{};
   // The arrays of resources/list, resources/templates/list and prompts/list.
-  std::string resource_list_{"[]"};
-  std::string template_list_{"[]"};
-  std::string prompt_list_{"[]"};
+  Json resource_list_{.text = "[]"};
+  Json template_list_{.text = "[]"};
+  Json prompt_list_{.text = "[]"};
 };
 
 /// The protocol, for one client.

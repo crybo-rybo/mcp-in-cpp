@@ -124,6 +124,22 @@ resources), or nothing at all.
 Register a single function with `server.add<^^forecast>()`, or every annotated
 function in a namespace with `server.add<^^weather>()`.
 
+### Choose an input schema
+
+With schema-cpp 0.12, a tool can have one default argument, like `days = 1` above.
+For several defaults, take a single struct with member initializers. Callers
+can then omit any of those fields independently.
+
+For strict tool use with Claude or OpenAI, change the calculator's registration
+to `server.add<^^add, mcp::SchemaMode::strict>()`. This option was added after
+v0.4.1. Strict mode requires every input field and rejects C++ default
+arguments. A struct member initializer gives the model a suggested default
+in the field description.
+
+Keep the default mode for tools that use `x-mcp-header` for HTTP routing.
+Strict mode moves that keyword into the field description, so clients lose
+the instruction to send the header.
+
 ### Tell the host what a tool does
 
 Hosts use a title and hints to decide whether to ask the user before they run
@@ -339,10 +355,10 @@ target_link_libraries(my_server PRIVATE mcp::mcp)
 | `<mcp/httplib_client.hpp>` | Connecting over cpp-httplib |
 
 Types, constraints and annotations come from
-[schemacpp](https://github.com/crybo-rybo/schemacpp), and are available under
-`mcp::`. Its [guide](https://github.com/crybo-rybo/schemacpp/blob/v0.11.0/docs/guide.md)
+[schema-cpp](https://github.com/crybo-rybo/schema-cpp), and are available under
+`mcp::`. Its [guide](https://github.com/crybo-rybo/schema-cpp/blob/v0.12.0/docs/guide.md)
 lists every type and annotation that you can use in a tool. It is fetched
-automatically unless `find_package` finds an installed schemacpp 0.11.
+automatically unless `find_package` finds an installed schema-cpp 0.12.
 
 mcp-in-cpp is pre-1.0, so a minor release may change the API. The
 [release notes](https://github.com/crybo-rybo/mcp-in-cpp/releases) say what

@@ -462,3 +462,35 @@ TEST_CASE("a form with titled enums emits oneOf and items.anyOf schemas") {
   CHECK(connection.handle(call("2", "order", everything, retry)) ==
         called("2", text_content("fish:2", false), R"("fish:2")"));
 }
+
+namespace ordered_form {
+
+struct Details {
+  std::string zebra;
+  std::int32_t alpha{};
+};
+
+[[= mcp::tool{"Collect ordered fields"}]] mcp::Result<std::string>
+    collect(mcp::Elicitation ask) {
+  mcp::Result<mcp::Answer<Details>> answer = ask.form<Details>("Enter details");
+  if (!answer) {
+    return std::unexpected(answer.error());
+  }
+  return answer->content ? answer->content->zebra : std::string{"none"};
+}
+
+} // namespace ordered_form
+
+TEST_CASE(
+    "a form schema lists its properties and required fields in declaration order") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^ordered_form>();
+  mcp::Connection connection{server};
+
+  const std::optional<std::string> first =
+      connection.handle(call("1", "collect", everything));
+  REQUIRE(first.has_value());
+  CHECK(first->find(R"("requestedSchema":{"properties":{"zebra":{"type":"string"},)"
+                    R"("alpha":{"default":0,"type":"integer"}},"required":["zebra"],)"
+                    R"("type":"object"})") != std::string::npos);
+}

@@ -129,8 +129,10 @@ struct Name {
 }
 
 [[= mcp::prompt{"Suggest books"}]] inline std::string
-    suggest(std::string genre = "poetry", const std::int32_t count = 2) {
-  return "Suggest " + std::to_string(count) + " " + genre + " books.";
+    suggest([[= mcp::skip_null]] std::optional<std::string> genre,
+            [[= mcp::skip_null]] std::optional<std::int32_t> count) {
+  return "Suggest " + std::to_string(count.value_or(2)) + " " +
+         genre.value_or("poetry") + " books.";
 }
 
 } // namespace shelf

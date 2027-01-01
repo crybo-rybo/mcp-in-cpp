@@ -14,12 +14,12 @@
 #include <variant>
 #include <vector>
 
-// A build that finds an older schemacpp first, such as one a parent project
+// A build that finds an older schema-cpp first, such as one a parent project
 // fetched, fails here with the reason rather than on a missing name.
 static_assert(
-    SCHEMACPP_VERSION_MAJOR > 0 || SCHEMACPP_VERSION_MINOR >= 11,
-    "mcp-in-cpp needs schemacpp 0.11 or newer, but an older one was found "
-    "first. Make the schemacpp your build fetches or installs 0.11 or newer.");
+    SCHEMACPP_VERSION_MAJOR > 0 || SCHEMACPP_VERSION_MINOR >= 12,
+    "mcp-in-cpp needs schema-cpp 0.12 or newer, but an older one was found "
+    "first. Make the schema-cpp your build fetches or installs 0.12 or newer.");
 
 namespace mcp {
 

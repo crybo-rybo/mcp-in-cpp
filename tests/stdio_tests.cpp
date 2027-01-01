@@ -318,9 +318,8 @@ TEST_CASE("serve_stdio writes a value that holds line breaks on one line") {
   std::ostringstream out;
 
   CHECK(mcp::serve_stdio(server, in, out) == 0);
-  CHECK(out.str() == called("1",
-                            text_content(R"({\"value\":{\r\n  \"a\": 1\n}})", false),
-                            R"({"value":{    "a": 1 }})") +
+  CHECK(out.str() == called("1", text_content(R"({\"value\":{\"a\":1}})", false),
+                            R"({"value":{"a":1}})") +
                          "\n");
 }
 

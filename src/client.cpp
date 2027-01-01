@@ -775,7 +775,7 @@ Client::State::start(const std::string_view method, Params params,
   if (revision.modern || call.progress) {
     params.meta = std::move(meta);
   }
-  const schemacpp::Result<Json> encoded = schemacpp::encode_verbatim(params);
+  const schemacpp::Result<Json> encoded = schemacpp::encode(params);
   if (!encoded) {
     return std::unexpected(fault(Fault::protocol, join({"the request cannot be sent: ",
                                                         encoded.error().message})));

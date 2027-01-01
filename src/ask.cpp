@@ -14,6 +14,11 @@ namespace mcp {
 
 namespace {
 
+struct[[= schemacpp::rename_all{schemacpp::camel_case}]] ElicitParams {
+  std::string_view message;
+  const schemacpp::Json& requested_schema;
+};
+
 struct[[ = schemacpp::ignore_unknown, = schemacpp::skip_null ]] SampledMessage {
   Role role{Role::assistant};
   schemacpp::Json content;
@@ -120,14 +125,14 @@ Elicitation::form(const std::string_view message,
   if (context_ == nullptr) {
     return schemacpp::fail("no client to ask");
   }
-  std::string params{R"({"message":)"};
-  params += schemacpp::escape_json_string(message);
-  params += R"(,"requestedSchema":)";
-  params += requested_schema.text;
-  params += '}';
+  Result<schemacpp::Json> params = schemacpp::encode(
+      ElicitParams{.message = message, .requested_schema = requested_schema});
+  if (!params) {
+    return std::unexpected(std::move(params).error());
+  }
   Result<schemacpp::Json> answer =
       detail::ask(*context_, detail::Need::elicitation, key, "elicitation/create",
-                  std::move(params));
+                  std::move(params->text));
   if (!answer) {
     return std::unexpected(std::move(answer).error());
   }
