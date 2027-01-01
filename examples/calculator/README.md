@@ -56,9 +56,9 @@ to `stderr`.
 
 ## Building as a standalone project (published release or installed package)
 
-`CMakeLists.txt` defaults to `GIT_TAG v0.5.0`, which targets the published
-`v0.5.0` release tag. In a standalone copy of `examples/calculator/`, configure
-directly once `v0.5.0` is published (or pass
+`CMakeLists.txt` defaults to `GIT_TAG v0.6.0`, which targets the published
+`v0.6.0` release tag. In a standalone copy of `examples/calculator/`, configure
+directly once `v0.6.0` is published (or pass
 `-DFETCHCONTENT_SOURCE_DIR_MCP-IN-CPP=/absolute/path/to/mcp-in-cpp` if using an
 unreleased checkout or local edits):
 
@@ -68,7 +68,7 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure --no-tests=error -V
 ```
 
-To build against an installed `mcp-in-cpp 0.5` package instead of fetching:
+To build against an installed `mcp-in-cpp 0.6` package instead of fetching:
 
 ```sh
 cmake -S . -B build-installed \
@@ -80,7 +80,7 @@ ctest --test-dir build-installed --output-on-failure --no-tests=error -V
 
 Passing `-DCMAKE_REQUIRE_FIND_PACKAGE_mcp-in-cpp=ON` ensures CMake fails
 instead of falling back to `FetchContent` if the prefix does not contain
-`mcp-in-cpp 0.5`.
+`mcp-in-cpp 0.6`.
 
 ## In-process loopback
 

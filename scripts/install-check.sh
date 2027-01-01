@@ -2,8 +2,8 @@
 # Verifies downstream packaging and the standalone calculator quickstart:
 #   1. Installs a built preset (or build directory) into an isolated prefix.
 #   2. Builds and runs tests/install against that prefix.
-#   3. Verifies SameMinorVersion compatibility (0.5 accepts 0.5.0 and rejects
-#      0.4.1; 0.4 rejects 0.5.0) inside CMake probes.
+#   3. Verifies SameMinorVersion compatibility (0.6 accepts 0.6.0 and rejects
+#      0.5.0; 0.5 rejects 0.6.0) inside CMake probes.
 #   4. Builds and tests examples/calculator against the isolated prefix via
 #      find_package (disconnected) and against this checkout via FetchContent.
 #
@@ -86,10 +86,10 @@ run_probe() {
 
 check_version_compatibility() {
   local prefix=$1
-  run_probe accept-05 "$prefix" 0.5 0.5.0 ON ON
-  run_probe reject-04 "$prefix" 0.4 0.5.0 OFF OFF
+  run_probe accept-06 "$prefix" 0.6 0.6.0 ON ON
+  run_probe reject-05 "$prefix" 0.5 0.6.0 OFF OFF
 
-  local prev_prefix="$work/prefix-04"
+  local prev_prefix="$work/prefix-05"
   local prev_dir="$prev_prefix/lib/cmake/mcp-in-cpp"
   mkdir -p "$prev_dir"
   printf 'set(mcp-in-cpp_FOUND TRUE)\n' >"$prev_dir/mcp-in-cppConfig.cmake"
@@ -97,14 +97,14 @@ check_version_compatibility() {
 include(CMakePackageConfigHelpers)
 write_basic_package_version_file(
   "${prev_dir}/mcp-in-cppConfigVersion.cmake"
-  VERSION "0.4.1"
+  VERSION "0.5.0"
   COMPATIBILITY SameMinorVersion
 )
 EOF
   cmake -P "$work/write-prev-version.cmake"
 
-  run_probe prev-accept-04 "$prev_prefix" 0.4 0.4.1 ON OFF
-  run_probe prev-reject-05 "$prev_prefix" 0.5 0.4.1 OFF OFF
+  run_probe prev-accept-05 "$prev_prefix" 0.5 0.5.0 ON OFF
+  run_probe prev-reject-06 "$prev_prefix" 0.6 0.5.0 OFF OFF
 }
 
 if [[ -n "$preset" ]]; then

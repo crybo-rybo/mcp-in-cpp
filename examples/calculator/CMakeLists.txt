@@ -5,9 +5,9 @@ include(FetchContent)
 FetchContent_Declare(
   mcp-in-cpp
   GIT_REPOSITORY https://github.com/crybo-rybo/mcp-in-cpp.git
-  GIT_TAG v0.5.0
+  GIT_TAG v0.6.0
   GIT_SHALLOW TRUE
-  FIND_PACKAGE_ARGS 0.5 CONFIG
+  FIND_PACKAGE_ARGS 0.6 CONFIG
 )
 FetchContent_MakeAvailable(mcp-in-cpp)
 
