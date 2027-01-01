@@ -321,6 +321,42 @@ mcp::Reply<mcp::Subscription> watching = client->subscribe<^^weather::alerts>(
     [](std::string_view uri) { /* read it again */ });
 ```
 
+### Bind selected tools for schema-cpp
+
+With the open `client` above, give a schema-cpp consumer just the tools it needs.
+
+```cpp
+#include <mcp/bind_tools.hpp>
+#include <schemacpp/tools.hpp>
+
+auto batch = mcp::bind_tools(
+    std::make_shared<mcp::Client>(std::move(*client)),
+    {.prefix = "weather__", .allowlist = std::vector<std::string>{"forecast"},
+     .call_options = {.timeout = std::chrono::seconds{5}}});
+if (!batch) {
+  return 1;
+}
+auto set = schemacpp::ToolSet<>::make(std::move(*batch));
+if (!set) {
+  return 1;
+}
+```
+
+The model sees `weather__forecast` with the server's description and input
+schema. The handler calls `forecast`. Omitting the optional allowlist exposes
+**all** discovered tools. To expose none, pass an empty
+`std::vector<std::string>{}`. A bare `{}` leaves the optional unset.
+
+Discovery and calls block. Handlers share ownership of the client. Keep any
+borrowed server, streams and callback state alive. The binding adds no retries.
+The client can still refresh its tool list and resend once on a header mismatch.
+
+Successful calls return structured JSON when available. Otherwise text blocks
+become one newline-separated JSON string, even when the text looks like JSON.
+Non-text blocks are skipped, with a fixed notice if those are the only blocks.
+An empty result yields `{}`. Tool failures report their text to the model. Client
+diagnostics stay in `Error::message` for the host.
+
 ## Protocol support
 
 | | |
@@ -351,6 +387,7 @@ target_link_libraries(my_server PRIVATE mcp::mcp)
 | --- | --- |
 | `<mcp/mcp.hpp>` | The server, stdio, and the HTTP endpoint |
 | `<mcp/client.hpp>` | The client, and its stdio and in-process connections |
+| `<mcp/bind_tools.hpp>` | Binding discovered client tools into `schemacpp::BoundTool<>` |
 | `<mcp/httplib.hpp>` | Serving over cpp-httplib |
 | `<mcp/httplib_client.hpp>` | Connecting over cpp-httplib |
 
