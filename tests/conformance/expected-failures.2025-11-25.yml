@@ -2,7 +2,9 @@
 # feature it does not have yet. The suite fails when one of these starts to
 # pass, so the list only shrinks.
 #
-# The server (the fixture) passes every scored scenario.
+# The server (the fixture) passes every scored scenario (30/30), as well as the
+# unscored json-schema-2020-12 and server-session-lifecycle scenarios checked
+# by scripts/conformance.sh.
 server: []
 # The client (tests/conformance/client.cpp).
 client:

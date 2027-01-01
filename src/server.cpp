@@ -622,7 +622,7 @@ void Server::fail(std::string message) {
   }
 }
 
-Server& Server::request_state_key(std::string key) {
+Server& Server::request_state_key(std::string key) & {
   if (key.size() < 32) {
     fail("a request state key must be at least 32 bytes");
   }
@@ -630,32 +630,32 @@ Server& Server::request_state_key(std::string key) {
   return *this;
 }
 
-Server& Server::instructions(std::string text) {
+Server& Server::instructions(std::string text) & {
   instructions_ = std::move(text);
   return *this;
 }
 
-Server& Server::list_ttl(const std::chrono::milliseconds ttl) {
+Server& Server::list_ttl(const std::chrono::milliseconds ttl) & {
   list_ttl_ = ttl.count() < 0 ? std::chrono::milliseconds{0} : ttl;
   return *this;
 }
 
-Server& Server::log(Log sink) {
+Server& Server::log(Log sink) & {
   log_ = std::move(sink);
   return *this;
 }
 
-Server& Server::add(schemacpp::BoundTool<Context> tool) {
+Server& Server::add(schemacpp::BoundTool<Context> tool) & {
   std::vector<schemacpp::BoundTool<Context>> tools;
   tools.push_back(std::move(tool));
   return add_bound(std::move(tools), {});
 }
 
-Server& Server::add(std::vector<schemacpp::BoundTool<Context>> tools) {
+Server& Server::add(std::vector<schemacpp::BoundTool<Context>> tools) & {
   return add_bound(std::move(tools), {});
 }
 
-Server& Server::annotate(const std::string_view tool, ToolInfo info) {
+Server& Server::annotate(const std::string_view tool, ToolInfo info) & {
   if (problem_.has_value()) {
     return *this;
   }
@@ -751,7 +751,7 @@ Server& Server::complete_with(const ResourceTemplateReference& resource,
   return *this;
 }
 
-Server& Server::add(std::vector<BoundResource> resources) {
+Server& Server::add(std::vector<BoundResource> resources) & {
   if (problem_.has_value()) {
     return *this;
   }
@@ -779,7 +779,7 @@ Server& Server::add(std::vector<BoundResource> resources) {
   return *this;
 }
 
-Server& Server::add(std::vector<BoundPrompt> prompts) {
+Server& Server::add(std::vector<BoundPrompt> prompts) & {
   if (problem_.has_value()) {
     return *this;
   }

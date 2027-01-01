@@ -452,10 +452,20 @@ consteval std::size_t tool_position(const std::meta::info function) {
 [[nodiscard]] ClientError tool_failed(const ToolResult& result);
 // The error of a typed call whose result did not decode.
 [[nodiscard]] ClientError mismatched(const schemacpp::Error& error);
+// How typed_source() interprets a single text block when structured content is
+// absent: as JSON for non-string results, with the JSON-string heuristic for
+// by-name string calls, or as literal text for shared declarations returning a
+// string.
+enum class TextDecoding : std::uint8_t {
+  json,
+  string_heuristic,
+  string_literal,
+};
+
 // The JSON a typed call decodes its result from: the structured content, or
-// else the one text block, read as JSON. When `text` is set, the caller wants a
-// string, which a text block that is not a JSON string is as it is.
-[[nodiscard]] Reply<schemacpp::Json> typed_source(const ToolResult& result, bool text);
+// else the one text block, decoded as `text` says.
+[[nodiscard]] Reply<schemacpp::Json> typed_source(const ToolResult& result,
+                                                  TextDecoding text);
 // The value inside structured content of the form `{"result": value}`, as some
 // servers wrap a result that is not an object, or nothing for any other form.
 [[nodiscard]] std::optional<schemacpp::Json> wrapped_result(const ToolResult& result);
@@ -675,51 +685,30 @@ public:
   ///
   /// The arguments are encoded as schemacpp encodes them, and must make a JSON
   /// object. The result is decoded from the call's structured content, or else
-  /// from its one text block read as JSON; a `std::string` result is the text
-  /// itself when it is not a JSON string. Structured content of the form
-  /// `{"result": value}`, as the official Python SDK's servers wrap a result
-  /// that is not an object, is read as the value when the type does not take
-  /// the wrapper itself. A tool's own failure is Fault::tool with the tool's
-  /// text, and a result that does not decode is Fault::mismatch.
+  /// from its one text block read as JSON; a `std::string` result is decoded
+  /// as a JSON string when the text block parses as one, or taken as literal
+  /// text otherwise (for third-party servers whose text-only replies may be
+  /// either). Structured content of the form `{"result": value}`, as the
+  /// official Python SDK's servers wrap a result that is not an object, is
+  /// read as the value when the type does not take the wrapper itself. A
+  /// tool's own failure is Fault::tool with the tool's text, and a result that
+  /// does not decode is Fault::mismatch.
   /// @tparam T The result's type: one schemacpp decodes, mcp::Content for the
   /// blocks themselves, or void to ignore the result.
   template <typename T, typename Arguments>
+    requires(!std::same_as<std::remove_cvref_t<Arguments>, CallOptions>)
   Reply<T> call(const std::string_view name, const Arguments& arguments,
                 const CallOptions& options = {}) {
-    schemacpp::Result<schemacpp::Json> encoded = schemacpp::encode(arguments);
-    if (!encoded) {
-      return std::unexpected(detail::unsendable(encoded.error()));
-    }
-    Reply<ToolResult> result = call_tool(name, *encoded, options);
-    if (!result) {
-      return std::unexpected(std::move(result).error());
-    }
-    if (result->is_error) {
-      return std::unexpected(detail::tool_failed(*result));
-    }
-    if constexpr (std::is_void_v<T>) {
-      return {};
-    } else if constexpr (std::is_same_v<T, Content>) {
-      return std::move(result->content);
-    } else {
-      const Reply<schemacpp::Json> source =
-          detail::typed_source(*result, std::is_same_v<T, std::string>);
-      if (!source) {
-        return std::unexpected(source.error());
-      }
-      schemacpp::Result<T> value = schemacpp::decode<T>(*source);
-      if (!value) {
-        // The value may be wrapped, when the type did not take the wrapper.
-        if (const std::optional<schemacpp::Json> wrapped =
-                detail::wrapped_result(*result)) {
-          if (schemacpp::Result<T> inner = schemacpp::decode<T>(*wrapped)) {
-            return std::move(*inner);
-          }
-        }
-        return std::unexpected(detail::mismatched(value.error()));
-      }
-      return std::move(*value);
-    }
+    return call_with<T>(name, arguments, options, false);
+  }
+
+  /// Calls a tool by name without arguments, sending `{}` and decoding the
+  /// result as call<T>(name, arguments, options) does.
+  /// @tparam T The result's type: one schemacpp decodes, mcp::Content for the
+  /// blocks themselves, or void to ignore the result.
+  template <typename T>
+  Reply<T> call(const std::string_view name, const CallOptions& options = {}) {
+    return call_encoded<T>(name, schemacpp::Json{.text = "{}"}, options, false);
   }
 
   /// Calls a tool by its declaration, which a header shared with the server
@@ -729,8 +718,15 @@ public:
   /// declaration's: the arguments are the parameters the server does not
   /// supply itself, such as an mcp::Progress or a std::stop_token, and the
   /// result is what the function returns, a Result unwrapped, and nothing for
-  /// a function that returns void or Status. Otherwise it is call<T>(). A tool
-  /// that requires no argument may be called without them, as below.
+  /// a function that returns void or Status. The compiler checks parameter
+  /// names, designator order, compatible types, and that tools requiring an
+  /// argument are not called without an argument object; partial braced
+  /// initializers follow standard C++ aggregate initialization (omitted
+  /// members are value-initialized; GCC warns with `-Wextra`). When the
+  /// declaration returns `std::string`, structured content is preferred when
+  /// present and a single text block is preserved literally when structured
+  /// content is absent. A tool that requires no argument may be called without
+  /// them, as below.
   /// @tparam Function Reflection of a function that carries mcp::tool, such as
   /// `^^ns::f`, or of a member function of a toolbox class, such as `^^Box::f`.
   /// @tparam Binding Leave defaulted: the function as the calling translation
@@ -740,23 +736,7 @@ public:
   Reply<typename[:detail::call_value_of(Function):]>
   call(const schemacpp::arguments_t<Function, Context, Binding>& arguments,
        const CallOptions& options = {}) {
-    if constexpr (detail::is_toolbox_member(Function)) {
-      // A member is described with its toolbox, as the server binds it.
-      static_assert(detail::carries_tool(Function),
-                    "call<^^f>() calls a function that carries mcp::tool");
-      if constexpr (!detail::carries_tool(Function)) {
-        return std::unexpected(ClientError{.fault = Fault::protocol});
-      } else {
-        static constexpr auto described =
-            schemacpp::describe<typename[:std::meta::parent_of(Function):], Context>();
-        return call<typename[:detail::call_value_of(Function):]>(
-            described[detail::tool_position(Function)].name, arguments, options);
-      }
-    } else {
-      static constexpr auto described = schemacpp::describe<Function, Context>();
-      return call<typename[:detail::call_value_of(Function):]>(described[0].name,
-                                                               arguments, options);
-    }
+    return call_declared<Function>(arguments, options);
   }
 
   /// Calls a tool by its declaration without arguments, as `call<^^f>()` or
@@ -1135,6 +1115,77 @@ public:
                              const CallOptions& options = {});
 
 private:
+  template <typename T>
+  Reply<T> call_encoded(const std::string_view name, const schemacpp::Json& arguments,
+                        const CallOptions& options, const bool literal_text) {
+    Reply<ToolResult> result = call_tool(name, arguments, options);
+    if (!result) {
+      return std::unexpected(std::move(result).error());
+    }
+    if (result->is_error) {
+      return std::unexpected(detail::tool_failed(*result));
+    }
+    if constexpr (std::is_void_v<T>) {
+      return {};
+    } else if constexpr (std::is_same_v<T, Content>) {
+      return std::move(result->content);
+    } else {
+      const detail::TextDecoding text =
+          std::is_same_v<T, std::string>
+              ? (literal_text ? detail::TextDecoding::string_literal
+                              : detail::TextDecoding::string_heuristic)
+              : detail::TextDecoding::json;
+      const Reply<schemacpp::Json> source = detail::typed_source(*result, text);
+      if (!source) {
+        return std::unexpected(source.error());
+      }
+      schemacpp::Result<T> value = schemacpp::decode<T>(*source);
+      if (!value) {
+        // The value may be wrapped, when the type did not take the wrapper.
+        if (const std::optional<schemacpp::Json> wrapped =
+                detail::wrapped_result(*result)) {
+          if (schemacpp::Result<T> inner = schemacpp::decode<T>(*wrapped)) {
+            return std::move(*inner);
+          }
+        }
+        return std::unexpected(detail::mismatched(value.error()));
+      }
+      return std::move(*value);
+    }
+  }
+
+  template <typename T, typename Arguments>
+  Reply<T> call_with(const std::string_view name, const Arguments& arguments,
+                     const CallOptions& options, const bool literal_text) {
+    schemacpp::Result<schemacpp::Json> encoded = schemacpp::encode(arguments);
+    if (!encoded) {
+      return std::unexpected(detail::unsendable(encoded.error()));
+    }
+    return call_encoded<T>(name, *encoded, options, literal_text);
+  }
+
+  template <std::meta::info Function, typename Arguments>
+  Reply<typename[:detail::call_value_of(Function):]>
+  call_declared(const Arguments& arguments, const CallOptions& options) {
+    if constexpr (detail::is_toolbox_member(Function)) {
+      // A member is described with its toolbox, as the server binds it.
+      static_assert(detail::carries_tool(Function),
+                    "call<^^f>() calls a function that carries mcp::tool");
+      if constexpr (!detail::carries_tool(Function)) {
+        return std::unexpected(ClientError{.fault = Fault::protocol});
+      } else {
+        static constexpr auto described =
+            schemacpp::describe<typename[:std::meta::parent_of(Function):], Context>();
+        return call_with<typename[:detail::call_value_of(Function):]>(
+            described[detail::tool_position(Function)].name, arguments, options, true);
+      }
+    } else {
+      static constexpr auto described = schemacpp::describe<Function, Context>();
+      return call_with<typename[:detail::call_value_of(Function):]>(
+          described[0].name, arguments, options, true);
+    }
+  }
+
   Reply<ToolResult> call_tool_text(std::string_view name, std::string_view arguments,
                                    const CallOptions& options);
 
@@ -1162,12 +1213,20 @@ private:
 /// channel's threads, as serve_stdio() runs them, and a cancelled call is
 /// stopped through its Context::stop.
 ///
-/// The server must outlive the client. Destroying the client stops the
-/// server's calls that still run, such as one whose cancellation its tool has
-/// not yet seen, and waits for them to return.
+/// Keep the server in a named variable declared before the client, so the
+/// client is destroyed first. Destroying the client stops the server's calls
+/// that still run, such as one whose cancellation its tool has not yet seen,
+/// and waits for them to return.
+///
+///     mcp::Server server{"demo", "1.0.0"};
+///     server.add<^^tools>();
+///     mcp::Reply<mcp::Client> client = mcp::connect(server);
 /// @return The open client, or why it could not open, such as a server whose
 /// status() has failed.
 [[nodiscard]] Reply<Client> connect(const Server& server, ClientOptions options = {});
+Reply<Client> connect(const Server&&, ClientOptions = {}) = delete (
+    "mcp::connect() borrows the server; keep a named mcp::Server alive longer than "
+    "the client");
 
 // The stdio transport.
 

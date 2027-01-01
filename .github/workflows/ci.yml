@@ -52,8 +52,9 @@ jobs:
       # and HTTP, in both protocol eras.
       - name: Interoperate with the Python SDK
         run: scripts/interop.sh ${{ matrix.preset }}
-      # The installed package, used by a project of its own.
-      - name: Install and use the package
+      # The installed package, version compatibility checks, and standalone
+      # calculator quickstart (isolated find_package and checkout FetchContent).
+      - name: Check installed package and starter
         if: matrix.preset == 'release'
         run: scripts/install-check.sh release
       # The official conformance suite against the fixture server, in both

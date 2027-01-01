@@ -1980,7 +1980,7 @@ ClientError mismatched(const schemacpp::Error& error) {
                join({"the result does not fit the type: ", error.message}));
 }
 
-Reply<Json> typed_source(const ToolResult& result, const bool text) {
+Reply<Json> typed_source(const ToolResult& result, const TextDecoding text) {
   if (result.structured_content.has_value()) {
     return *result.structured_content;
   }
@@ -1992,7 +1992,10 @@ Reply<Json> typed_source(const ToolResult& result, const bool text) {
         fault(Fault::mismatch,
               "the result has no structured content and is not one text block"));
   }
-  if (text) {
+  if (text == TextDecoding::string_literal) {
+    return Json{.text = schemacpp::escape_json_string(block->text)};
+  }
+  if (text == TextDecoding::string_heuristic) {
     // A string tool's text is the string itself, unless it is spelled as JSON.
     const schemacpp::Result<JsonView> spelled = JsonView::parse(block->text);
     return spelled && spelled->kind() == JsonKind::string

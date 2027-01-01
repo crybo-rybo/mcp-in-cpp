@@ -1,9 +1,19 @@
-# The scored scenarios of 2026-07-28 that the library does not pass, each for a
-# feature it does not have yet. The suite fails when one of these starts to
-# pass, so the list only shrinks.
+# Expected failures for 2026-07-28, each for a feature the library does not
+# have yet. The suite fails when one of these starts to pass, so the list only
+# shrinks.
 #
-# The server (the fixture) passes every scored scenario.
-server: []
+# The server (the fixture) passes every scored scenario (37/37), as well as the
+# unscored json-schema-2020-12 and http-header-validation scenarios checked by
+# scripts/conformance.sh.
+server:
+  # Unscored scenario checked explicitly by scripts/conformance.sh. The fixture
+  # exposes an x-mcp-header tool so the scenario runs its real checks, but
+  # HttpEndpoint does not yet validate or reject Mcp-Param-* custom headers.
+  # scripts/conformance.sh separately asserts that the two passing literal
+  # checks sharing sep-2243-server-validate-param-match stay SUCCESS.
+  - http-custom-header-server-validation:sep-2243-server-reject-invalid-param-chars
+  - http-custom-header-server-validation:sep-2243-server-validate-param-match
+  - http-custom-header-server-validation:sep-2243-server-reject-param-mismatch
 # The client (tests/conformance/client.cpp).
 client:
   # OAuth, which a later slice adds. A 401 fails with Fault::unauthorized.

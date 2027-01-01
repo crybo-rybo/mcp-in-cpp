@@ -37,6 +37,7 @@ add_executable(
   loopback_tests.cpp
   modern_tests.cpp
   routing_tests.cpp
+  server_safety_tests.cpp
   stdio_tests.cpp
   subscription_tests.cpp
   text_tests.cpp
@@ -114,4 +115,30 @@ target_link_libraries(
 # here.
 foreach(program mcp_interop_client mcp_conformance_fixture mcp_conformance_client)
   target_compile_definitions(${program} PRIVATE MCP_TEST_VERSION="${PROJECT_VERSION}")
+endforeach()
+
+# Negative compile tests: each source under compile_fail/ must fail to compile
+# with every `// EXPECT: <substring>` diagnostic it names.
+file(
+  GLOB MCP_COMPILE_FAIL_SOURCES
+  CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/*.cpp"
+)
+list(SORT MCP_COMPILE_FAIL_SOURCES)
+foreach(MCP_COMPILE_FAIL_SOURCE IN LISTS MCP_COMPILE_FAIL_SOURCES)
+  get_filename_component(MCP_COMPILE_FAIL_STEM "${MCP_COMPILE_FAIL_SOURCE}" NAME_WE)
+  string(REPLACE "_" "-" MCP_COMPILE_FAIL_NAME "${MCP_COMPILE_FAIL_STEM}")
+  add_test(
+    NAME "mcp.compile-fail.${MCP_COMPILE_FAIL_NAME}"
+    COMMAND
+      "${CMAKE_COMMAND}"
+      "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+      "-DSOURCE_FILE=${MCP_COMPILE_FAIL_SOURCE}"
+      "-DINCLUDE_DIRS=${PROJECT_SOURCE_DIR}/include;$<TARGET_PROPERTY:schema-cpp::schema-cpp,INTERFACE_INCLUDE_DIRECTORIES>;$<TARGET_PROPERTY:schemacpp::json,INTERFACE_INCLUDE_DIRECTORIES>"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/expect_compile_failure.cmake"
+  )
+  set_tests_properties(
+    "mcp.compile-fail.${MCP_COMPILE_FAIL_NAME}"
+    PROPERTIES LABELS compile-fail
+  )
 endforeach()

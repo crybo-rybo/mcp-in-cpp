@@ -3,8 +3,10 @@
 #include "support.hpp"
 
 #include <array>
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <mcp/client.hpp>
 #include <mcp/mcp.hpp>
@@ -796,4 +798,267 @@ TEST_CASE("Server::add supports SchemaMode::strict and SchemaMode::compact") {
             "2", "tools/call",
             R"("name":"ping","arguments":{"query":"mcp","limit":99,"scope":null})")) ==
         called("2", text_content("$.limit must be at most 20", true)));
+}
+
+namespace validation_behavior {
+
+std::atomic<int> pattern_only_calls{0};
+std::atomic<int> checked_code_calls{0};
+std::atomic<int> struct_default_calls{0};
+std::atomic<int> fn_default_calls{0};
+std::atomic<int> strict_search_calls{0};
+
+inline mcp::Status uppercase(const std::string& value) {
+  if (value.empty() ||
+      value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos) {
+    return mcp::fail("use uppercase ASCII letters");
+  }
+  return {};
+}
+
+[[= mcp::tool{"Handle a code with pattern metadata only"}]] inline std::string
+    code_pattern_only([[= mcp::pattern{"^[A-Z]+$"}]] std::string value) {
+  ++pattern_only_calls;
+  return value;
+}
+
+[[= mcp::tool{"Handle a code with pattern and validator"}]] inline std::string
+    code_checked([[ = mcp::pattern{"^[A-Z]+$"},
+                    = mcp::check<&uppercase> ]] std::string value) {
+  ++checked_code_calls;
+  return value;
+}
+
+struct Filter {
+  std::string query;
+  [[= mcp::range{.min = 1, .max = 20}]] std::int32_t limit{10};
+  std::optional<std::string> tag;
+  [[= mcp::skip_null]] std::optional<std::int32_t> offset;
+};
+
+[[= mcp::tool{"Filter items"}]] inline std::string filter(Filter request) {
+  return request.query + ":" + std::to_string(request.limit) + ":" +
+         request.tag.value_or("-") + ":" +
+         (request.offset.has_value() ? std::to_string(*request.offset) : "-");
+}
+
+struct BadDefault {
+  [[= mcp::range{.min = 1}]] std::int32_t limit{0};
+};
+
+[[= mcp::tool{"Use a struct member default"}]] inline std::int32_t
+    with_struct_default(BadDefault request) {
+  ++struct_default_calls;
+  return request.limit;
+}
+
+[[= mcp::tool{"Use a function default"}]] inline std::int32_t
+    with_fn_default([[= mcp::range{.min = 1}]] const std::int32_t limit = 0) {
+  ++fn_default_calls;
+  return limit;
+}
+
+struct StrictQuery {
+  [[= mcp::length{.min = 1, .max = 64}]] std::string query;
+  [[= mcp::range{.min = 1, .max = 20}]] std::int32_t limit{10};
+  [[= mcp::skip_null]] std::optional<std::string> scope;
+};
+
+[[= mcp::tool{"Search with strict schema"}]] inline std::string
+    strict_search(StrictQuery request) {
+  ++strict_search_calls;
+  return request.query + ":" + std::to_string(request.limit) + ":" +
+         request.scope.value_or("-");
+}
+
+} // namespace validation_behavior
+
+TEST_CASE("pattern is schema metadata while check rejects invalid input before the "
+          "handler runs") {
+  mcp::Server server{"sample", "0.0.1"};
+  server.add<^^validation_behavior::code_pattern_only>();
+  server.add<^^validation_behavior::code_checked>();
+  REQUIRE(server.status());
+  REQUIRE(server.tools().size() == 2);
+
+  for (const schemacpp::BoundTool<mcp::Context>& tool : server.tools()) {
+    CHECK(tool.input_schema.text.find(R"("pattern":"^[A-Z]+$")") != std::string::npos);
+  }
+
+  mcp::Connection connection{server};
+
+  validation_behavior::pattern_only_calls = 0;
+  CHECK(connection.handle(
+            modern("1", "tools/call",
+                   R"("name":"code_pattern_only","arguments":{"value":"123"})")) ==
+        called("1", text_content("123", false), R"("123")"));
+  CHECK(validation_behavior::pattern_only_calls == 1);
+
+  validation_behavior::checked_code_calls = 0;
+  const std::optional<std::string> rejected = connection.handle(modern(
+      "2", "tools/call", R"("name":"code_checked","arguments":{"value":"123"})"));
+  REQUIRE(rejected.has_value());
+  CHECK(rejected->find(R"("isError":true)") != std::string::npos);
+  CHECK(rejected->find("use uppercase ASCII letters") != std::string::npos);
+  CHECK(validation_behavior::checked_code_calls == 0);
+
+  CHECK(
+      connection.handle(modern(
+          "3", "tools/call", R"("name":"code_checked","arguments":{"value":"ABC"})")) ==
+      called("3", text_content("ABC", false), R"("ABC")"));
+  CHECK(validation_behavior::checked_code_calls == 1);
+}
+
+TEST_CASE("nullable optionals, skip_null, struct initializers and validate_defaults "
+          "behave distinctly") {
+  SECTION("nullable values, omitted keys, skip_null, and struct initializers") {
+    mcp::Server server{"sample", "0.0.1"};
+    server.add<^^validation_behavior::filter>();
+    REQUIRE(server.status());
+    mcp::Connection connection{server};
+
+    CHECK(connection.handle(
+              modern("1", "tools/call",
+                     R"("name":"filter","arguments":{"query":"books","tag":null})")) ==
+          called("1", text_content("books:10:-:-", false), R"("books:10:-:-")"));
+    CHECK(connection.handle(
+              modern("2", "tools/call",
+                     R"("name":"filter","arguments":{"query":"books","tag":null,)"
+                     R"("offset":null})")) ==
+          called("2", text_content("books:10:-:-", false), R"("books:10:-:-")"));
+    CHECK(connection.handle(modern(
+              "3", "tools/call", R"("name":"filter","arguments":{"query":"books"})")) ==
+          called("3", text_content("$.tag is a required member", true)));
+    CHECK(
+        connection.handle(
+            modern("4", "tools/call",
+                   R"("name":"filter","arguments":{"query":"books","tag":"sci-fi",)"
+                   R"("limit":5,"offset":2})")) ==
+        called("4", text_content("books:5:sci-fi:2", false), R"("books:5:sci-fi:2")"));
+  }
+
+  SECTION("validate_defaults checks omitted struct member initializers but cannot "
+          "inspect function defaults") {
+    mcp::Server unchecked{"sample", "0.0.1"};
+    unchecked.add<^^validation_behavior::with_struct_default>();
+    REQUIRE(unchecked.status());
+    mcp::Connection unchecked_conn{unchecked};
+
+    validation_behavior::struct_default_calls = 0;
+    CHECK(unchecked_conn.handle(modern(
+              "1", "tools/call", R"("name":"with_struct_default","arguments":{})")) ==
+          called("1", text_content("0", false), "0"));
+    CHECK(validation_behavior::struct_default_calls == 1);
+
+    std::vector<std::string> log;
+    mcp::Server checked{"sample", "0.0.1"};
+    checked.log([&log](const std::string_view line) { log.emplace_back(line); });
+    checked.add<^^validation_behavior::with_struct_default>(
+        {.validate_defaults = true});
+    checked.add<^^validation_behavior::with_fn_default>({.validate_defaults = true});
+    REQUIRE(checked.status());
+    mcp::Connection checked_conn{checked};
+
+    validation_behavior::struct_default_calls = 0;
+    CHECK(checked_conn.handle(modern(
+              "2", "tools/call", R"("name":"with_struct_default","arguments":{})")) ==
+          called("2", text_content("the tool failed", true)));
+    CHECK(validation_behavior::struct_default_calls == 0);
+    REQUIRE(log.size() == 1);
+    CHECK(log.front().find("default $.limit must be at least 1") != std::string::npos);
+
+    CHECK(checked_conn.handle(
+              modern("3", "tools/call",
+                     R"("name":"with_struct_default","arguments":{"limit":3})")) ==
+          called("3", text_content("3", false), "3"));
+    CHECK(validation_behavior::struct_default_calls == 1);
+
+    // Function default arguments are invisible to reflection, so omitting the
+    // argument bypasses validate_defaults while passing an invalid value still fails.
+    validation_behavior::fn_default_calls = 0;
+    CHECK(checked_conn.handle(modern("4", "tools/call",
+                                     R"("name":"with_fn_default","arguments":{})")) ==
+          called("4", text_content("0", false), "0"));
+    CHECK(validation_behavior::fn_default_calls == 1);
+
+    validation_behavior::fn_default_calls = 0;
+    CHECK(checked_conn.handle(
+              modern("5", "tools/call",
+                     R"("name":"with_fn_default","arguments":{"limit":0})")) ==
+          called("5", text_content("$.limit must be at least 1", true)));
+    CHECK(validation_behavior::fn_default_calls == 0);
+  }
+}
+
+TEST_CASE("SchemaMode::strict with and without require_all_members handles omitted "
+          "fields and range checks") {
+  mcp::Server schema_only{"sample", "0.0.1"};
+  schema_only.add<^^validation_behavior::strict_search, mcp::SchemaMode::strict>();
+  REQUIRE(schema_only.status());
+
+  mcp::Server both_required{"sample", "0.0.1"};
+  both_required.add<^^validation_behavior::strict_search, mcp::SchemaMode::strict>(
+      {.require_all_members = true});
+  REQUIRE(both_required.status());
+
+  for (const mcp::Server* const server : {&schema_only, &both_required}) {
+    REQUIRE(server->tools().size() == 1);
+    CHECK(server->tools().front().input_schema.text.find(
+              R"("required":["query","limit","scope"])") != std::string::npos);
+  }
+
+  SECTION("without require_all_members, omitted initialized and skip_null fields fall "
+          "back to defaults while supplied values are still range-checked") {
+    mcp::Connection connection{schema_only};
+    validation_behavior::strict_search_calls = 0;
+    CHECK(connection.handle(
+              modern("1", "tools/call",
+                     R"("name":"strict_search","arguments":{"query":"mcp"})")) ==
+          called("1", text_content("mcp:10:-", false), R"("mcp:10:-")"));
+    CHECK(validation_behavior::strict_search_calls == 1);
+
+    validation_behavior::strict_search_calls = 0;
+    CHECK(connection.handle(
+              modern("2", "tools/call",
+                     R"("name":"strict_search","arguments":{"query":"mcp","limit":99,)"
+                     R"("scope":null})")) ==
+          called("2", text_content("$.limit must be at most 20", true)));
+    CHECK(validation_behavior::strict_search_calls == 0);
+  }
+
+  SECTION("with require_all_members, omitted fields are rejected before the handler "
+          "runs alongside range checks") {
+    mcp::Connection connection{both_required};
+    validation_behavior::strict_search_calls = 0;
+    const std::optional<std::string> missing_two = connection.handle(modern(
+        "1", "tools/call", R"("name":"strict_search","arguments":{"query":"mcp"})"));
+    REQUIRE(missing_two.has_value());
+    CHECK(missing_two->find(R"("isError":true)") != std::string::npos);
+    CHECK(missing_two->find("$.limit is a required member") != std::string::npos);
+    CHECK(missing_two->find("$.scope is a required member") != std::string::npos);
+    CHECK(validation_behavior::strict_search_calls == 0);
+
+    const std::optional<std::string> missing_scope = connection.handle(
+        modern("2", "tools/call",
+               R"("name":"strict_search","arguments":{"query":"mcp","limit":5})"));
+    REQUIRE(missing_scope.has_value());
+    CHECK(missing_scope->find(R"("isError":true)") != std::string::npos);
+    CHECK(missing_scope->find("$.scope is a required member") != std::string::npos);
+    CHECK(validation_behavior::strict_search_calls == 0);
+
+    CHECK(connection.handle(
+              modern("3", "tools/call",
+                     R"("name":"strict_search","arguments":{"query":"mcp","limit":5,)"
+                     R"("scope":null})")) ==
+          called("3", text_content("mcp:5:-", false), R"("mcp:5:-")"));
+    CHECK(validation_behavior::strict_search_calls == 1);
+
+    validation_behavior::strict_search_calls = 0;
+    CHECK(connection.handle(
+              modern("4", "tools/call",
+                     R"("name":"strict_search","arguments":{"query":"mcp","limit":99,)"
+                     R"("scope":null})")) ==
+          called("4", text_content("$.limit must be at most 20", true)));
+    CHECK(validation_behavior::strict_search_calls == 0);
+  }
 }

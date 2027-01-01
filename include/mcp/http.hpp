@@ -101,10 +101,18 @@ struct HttpOptions {
 /// request, so the server's tools run side by side too.
 class HttpEndpoint {
 public:
-  /// @param server The server to serve. It must outlive the endpoint and must
-  /// not change while the endpoint is in use.
+  /// @param server The server to serve. Keep it in a named variable declared
+  /// before the endpoint so it outlives the endpoint, and do not change it
+  /// while the endpoint is in use:
+  ///
+  ///     mcp::Server server{"demo", "1.0.0"};
+  ///     server.add<^^tools>();
+  ///     mcp::HttpEndpoint endpoint{server};
   /// @param options What the endpoint accepts.
   explicit HttpEndpoint(const Server& server, HttpOptions options = {});
+  HttpEndpoint(const Server&&, HttpOptions = {}) = delete (
+      "mcp::HttpEndpoint borrows the server; keep a named mcp::Server alive "
+      "longer than the endpoint");
   ~HttpEndpoint();
   HttpEndpoint(const HttpEndpoint&) = delete;
   HttpEndpoint& operator=(const HttpEndpoint&) = delete;

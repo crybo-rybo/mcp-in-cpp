@@ -99,6 +99,53 @@ inline int expected{0};
   return together ? "together" : "alone";
 }
 
+[[= mcp::tool{"Echo a string"}]] inline std::string echo(std::string value) {
+  return value;
+}
+
+[[= mcp::tool{"Echo a string as a Result"}]] inline mcp::Result<std::string>
+    echo_result(std::string value) {
+  return value;
+}
+
+[[= mcp::tool{"Sum numbers with an offset"}]] inline std::int32_t
+    sum(std::vector<std::int32_t> values, std::int32_t offset) {
+  std::int32_t total = offset;
+  for (const std::int32_t value : values) {
+    total += value;
+  }
+  return total;
+}
+
+[[= mcp::tool{"Scale a point"}]] inline sample::Point scale(sample::Point point,
+                                                            std::int32_t factor) {
+  return {.x = point.x * factor, .y = point.y * factor};
+}
+
+[[= mcp::tool{"Negate a boolean"}]] inline bool negate(bool flag) { return !flag; }
+
+[[= mcp::tool{"Describe an optional integer"}]] inline std::string
+    describe_nullable(std::optional<std::int32_t> value) {
+  return value.has_value() ? std::to_string(*value) : "null";
+}
+
+[[= mcp::tool{"Format two integers"}]] inline std::string pair_text(std::int32_t a,
+                                                                    std::int32_t b) {
+  return std::to_string(a) + "," + std::to_string(b);
+}
+
+[[= mcp::tool{"Join two strings"}]] inline std::string join_pair(std::string first,
+                                                                 std::string second) {
+  return first + ":" + second;
+}
+
+struct Counter {
+  [[= mcp::tool{"Add two integers"}]] std::int32_t add(std::int32_t a,
+                                                       std::int32_t b) const {
+    return a + b;
+  }
+};
+
 } // namespace zoo
 
 // A declaration alone, which no server here offers.
@@ -152,6 +199,61 @@ static_assert(!called_bare<^^unsent::span> && !called_with_options<^^unsent::spa
 // one that says an argument is required.
 static_assert(called_bare<^^unsent::untooled> &&
               called_with_options<^^unsent::untooled>);
+
+// Declaration-based calls use owning C++ aggregates: omitting the whole
+// argument object fails compilation for tools with required fields (including
+// toolbox members), while designated initializers preserve nested braces,
+// optional/defaulted fields, pre-built arguments_t, and user-defined
+// aggregates. Partial braced initializers follow standard C++ aggregate
+// initialization (omitted members are value-initialized; -Wextra warns).
+template <std::meta::info Function>
+concept called_with_a_and_b =
+    requires(mcp::Client& client, const mcp::CallOptions& options) {
+      client.call<Function>({.a = 4, .b = 5});
+      client.call<Function>({.a = 0, .b = 0});
+      client.call<Function>({.a = 4, .b = 5}, options);
+    };
+template <std::meta::info Function>
+concept called_with_only_city =
+    requires(mcp::Client& client) { client.call<Function>({.city = "Oslo"}); };
+template <std::meta::info Function>
+concept called_with_null_value = requires(mcp::Client& client) {
+  client.call<Function>({.value = std::nullopt});
+  client.call<Function>({.value = {}});
+};
+template <std::meta::info Function>
+concept called_with_prepared_args =
+    requires(mcp::Client& client,
+             const schemacpp::arguments_t<Function, mcp::Context>& args,
+             const mcp::CallOptions& options) {
+      client.call<Function>(args);
+      client.call<Function>(args, options);
+    };
+
+static_assert(called_with_a_and_b<^^sample::add>);
+static_assert(called_with_a_and_b<^^zoo::Counter::add>);
+static_assert(!called_bare<^^zoo::Counter::add> &&
+              !called_with_options<^^zoo::Counter::add>);
+static_assert(!called_bare<^^zoo::echo> && !called_with_options<^^zoo::echo>);
+static_assert(!called_bare<^^zoo::describe_nullable> &&
+              !called_with_options<^^zoo::describe_nullable>);
+static_assert(called_with_only_city<^^zoo::forecast>);
+static_assert(called_with_null_value<^^zoo::describe_nullable>);
+static_assert(called_with_prepared_args<^^sample::add> &&
+              called_with_prepared_args<^^zoo::forecast> &&
+              called_with_prepared_args<^^sample::mirror>);
+// Compound required parameters accept nested braced and designated init.
+static_assert(requires(mcp::Client& client) {
+  client.call<^^zoo::sum>({.values = {1, 2, 3}, .offset = 0});
+  client.call<^^zoo::sum>({.values = {}, .offset = 0});
+  client.call<^^zoo::scale>({.point = {.x = 1.0, .y = 2.0}, .factor = 2});
+});
+// User-defined single-aggregate parameters keep standard C++ aggregate rules.
+static_assert(requires(mcp::Client& client, const sample::Point& point) {
+  client.call<^^sample::mirror>(point);
+  client.call<^^sample::mirror>({.x = 1.0, .y = 2.0});
+  client.call<^^sample::mirror>({.x = 1.0});
+});
 
 constexpr auto patience = 10s;
 
@@ -504,4 +606,155 @@ TEST_CASE("call_tool accepts JSON text directly as string literal, string, or vi
       client->call_tool("add", {.text = R"({"a":1,"b":6})"});
   REQUIRE(from_braced.has_value());
   CHECK(text_block(from_braced->content) == "7");
+}
+
+TEST_CASE("typed calls preserve valid zero and empty values, optional fields, "
+          "defaults, and user aggregates") {
+  std::vector<std::string> log;
+  const mcp::Server server = zoo_server(log);
+  for (const mcp::Era era : eras) {
+    mcp::Reply<mcp::Client> client = mcp::connect(server, options(era));
+    REQUIRE(client.has_value());
+
+    // Explicitly supplied zero and empty values are preserved.
+    CHECK(client->call<^^sample::add>({.a = 0, .b = 0}) == 0);
+    CHECK(client->call<^^sample::add>({.a = 4, .b = 0}) == 4);
+    CHECK(client->call<^^zoo::echo>({.value = ""}) == "");
+    CHECK(client->call<^^zoo::sum>({.values = {}, .offset = 0}) == 0);
+    CHECK(client->call<^^zoo::sum>({.values = {1, 2, 3}, .offset = 4}) == 10);
+    CHECK(client->call<^^zoo::negate>({.flag = false}) == true);
+    CHECK(client->call<^^zoo::describe_nullable>({.value = std::nullopt}) == "null");
+    CHECK(client->call<^^zoo::describe_nullable>({.value = 0}) == "0");
+
+    // Partial aggregate initialization value-initializes omitted members to zero
+    // before encoding (GCC warns with -Wextra), whereas raw JSON omitting the
+    // same required member is rejected by the server.
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
+    CHECK(client->call<^^sample::add>({.a = 4}) == 4);
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+    const mcp::Reply<mcp::ToolResult> missing = client->call_tool("add", R"({"a":4})");
+    REQUIRE(missing.has_value());
+    CHECK(missing->is_error);
+    CHECK(missing->text().find("$.b is a required member") != std::string::npos);
+
+    // Arguments are owned values, not borrowed references: side effects and
+    // container reallocations in later initializers cannot alias or dangle
+    // earlier members.
+    std::int32_t counter = 0;
+    CHECK(client->call<^^zoo::pair_text>({.a = ++counter, .b = ++counter}) == "1,2");
+    counter = 0;
+    CHECK(client->call<^^sample::add>({.a = ++counter, .b = ++counter}) == 3);
+
+    std::vector<std::int32_t> numbers{1};
+    numbers.shrink_to_fit();
+    CHECK(client->call<^^sample::add>(
+              {.a = numbers.front(), .b = numbers.emplace_back(2)}) == 3);
+
+    std::vector<std::string> words{"first"};
+    words.shrink_to_fit();
+    CHECK(client->call<^^zoo::join_pair>(
+              {.first = words.front(), .second = words.emplace_back("second")}) ==
+          "first:second");
+
+    // Optional skip_null fields and C++ default arguments still omit absent keys.
+    CHECK(client->call<^^zoo::forecast>({.city = "Oslo", .days = std::nullopt})
+              ->summary == "Oslo for 1 days");
+    CHECK(client->call<^^zoo::outlook>({.city = "Lima", .days = std::nullopt}) ==
+          "Lima for 2 days");
+    CHECK(client->call<^^zoo::outlook>() == "Oslo for 2 days");
+
+    // Nested aggregates, user-defined single aggregates, and prepared
+    // schemacpp::arguments_t values continue to work.
+    const mcp::Reply<sample::Point> scaled =
+        client->call<^^zoo::scale>({.point = {.x = 1.5, .y = -2.0}, .factor = 2});
+    REQUIRE(scaled.has_value());
+    CHECK(scaled->x == 3.0);
+    CHECK(scaled->y == -4.0);
+
+    const sample::Point point{.x = 3.0, .y = -4.0};
+    const mcp::Reply<sample::Point> mirrored = client->call<^^sample::mirror>(point);
+    REQUIRE(mirrored.has_value());
+    CHECK(mirrored->x == -3.0);
+    CHECK(mirrored->y == 4.0);
+
+    const schemacpp::arguments_t<^^sample::add, mcp::Context> prepared{.a = 6, .b = 7};
+    CHECK(client->call<^^sample::add>(prepared) == 13);
+  }
+}
+
+TEST_CASE("shared string declarations preserve literal text across protocol "
+          "revisions") {
+  std::vector<std::string> log;
+  const mcp::Server server = zoo_server(log);
+  const std::vector<std::string> inputs{
+      R"("abc")",
+      R"("")",
+      R"(a\nb\tc\"d\\e)",
+      std::string{"line1\nline2\t\"quoted\"\\slash"},
+      "ordinary text",
+      "42",
+      "{}",
+      "",
+  };
+  for (const mcp::Era era : eras) {
+    mcp::Reply<mcp::Client> client = mcp::connect(server, options(era));
+    REQUIRE(client.has_value());
+
+    for (const std::string& input : inputs) {
+      INFO("era=" << (era == mcp::Era::modern ? "modern" : "legacy")
+                  << " input=" << input);
+      CHECK(client->call<^^zoo::echo>({.value = input}) == input);
+      CHECK(client->call<^^zoo::echo_result>({.value = input}) == input);
+    }
+
+    // By-name calls prefer structured content when supplied (modern) and keep
+    // the JSON-string heuristic when only a text block arrives (legacy).
+    const mcp::Reply<std::string> by_name =
+        client->call<std::string>("echo", mcp::Json{R"({"value":"\"abc\""})"});
+    REQUIRE(by_name.has_value());
+    CHECK(*by_name == (era == mcp::Era::modern ? R"("abc")" : "abc"));
+  }
+}
+
+TEST_CASE("a tool with no arguments is called typed by name") {
+  std::vector<std::string> log;
+  const mcp::Server server = zoo_server(log);
+  for (const mcp::Era era : eras) {
+    mcp::Reply<mcp::Client> client = mcp::connect(server, options(era));
+    REQUIRE(client.has_value());
+
+    CHECK(client->call<std::vector<std::string>>("cities") ==
+          std::vector<std::string>{"Lima", "Oslo"});
+    CHECK(client->call<std::string>("greet") == "hello world");
+    CHECK(client->call<void>("nothing").has_value());
+
+    const mcp::Reply<mcp::Content> content = client->call<mcp::Content>("picture");
+    REQUIRE(content.has_value());
+    REQUIRE(content->size() == 2);
+    CHECK(text_block(*content) == "a cat");
+
+    std::vector<mcp::ProgressReport> reports;
+    const auto keep = [&reports](const mcp::ProgressReport& report) {
+      reports.push_back(report);
+    };
+    CHECK(client->call<std::int32_t>("three", mcp::CallOptions{.progress = keep}) == 3);
+    CHECK(reports.size() == 3);
+    reports.clear();
+    CHECK(client->call<std::int32_t>("three", {.progress = keep}) == 3);
+    CHECK(reports.size() == 3);
+
+    const mcp::Reply<void> refused = client->call<void>("refuse");
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().fault == mcp::Fault::tool);
+    CHECK(refused.error().message == "not today");
+
+    const mcp::Reply<std::int32_t> mismatched = client->call<std::int32_t>("greet");
+    REQUIRE_FALSE(mismatched.has_value());
+    CHECK(mismatched.error().fault == mcp::Fault::mismatch);
+  }
 }
