@@ -2,6 +2,7 @@
 // server's resources, prompts, completion and log messages, as the client sees
 // them in each era.
 #include <array>
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -681,5 +682,109 @@ TEST_CASE("a log handler that throws does not harm the call") {
     REQUIRE(client.has_value());
     CHECK(client->call<std::string>("chat", mcp::Json{"{}"}) == "done");
     CHECK(calls == 2);
+  }
+}
+
+namespace client_errors {
+
+enum class Sky : std::uint8_t { clear, cloudy, rain };
+
+struct Forecast {
+  double temperature{};
+  Sky sky{Sky::clear};
+};
+
+std::atomic<int> forecast_calls{0};
+
+[[= mcp::tool{"Get the forecast for a city"}]] inline mcp::Result<Forecast>
+    forecast(std::string city,
+             [[= mcp::range{.min = 1, .max = 7}]] const std::int32_t days = 1) {
+  ++forecast_calls;
+  if (city.empty()) {
+    return mcp::fail("city must not be empty");
+  }
+  return Forecast{.temperature = 20.5 + static_cast<double>(days), .sky = Sky::clear};
+}
+
+} // namespace client_errors
+
+TEST_CASE("client callers distinguish failed replies from tool errors across raw and "
+          "typed calls") {
+  mcp::Server server{"weather", "0.1.0"};
+  server.add<^^client_errors::forecast>();
+  REQUIRE(server.status());
+
+  for (const mcp::Era era : {mcp::Era::modern, mcp::Era::legacy}) {
+    INFO((era == mcp::Era::modern ? "2026-07-28" : "2025-11-25"));
+    mcp::Reply<mcp::Client> client = mcp::connect(server, options(era));
+    REQUIRE(client.has_value());
+
+    const mcp::Reply<std::vector<mcp::Tool>> tools = client->list_tools();
+    REQUIRE(tools.has_value());
+    REQUIRE(tools->size() == 1);
+    CHECK(tools->front().name == "forecast");
+
+    // 1. Valid raw call succeeds with is_error == false.
+    client_errors::forecast_calls = 0;
+    const mcp::Reply<mcp::ToolResult> ok =
+        client->call_tool("forecast", R"({"city":"Oslo"})");
+    REQUIRE(ok.has_value());
+    CHECK_FALSE(ok->is_error);
+    CHECK(ok->text().find("21.5") != std::string::npos);
+    CHECK(client_errors::forecast_calls == 1);
+
+    // 2. Malformed argument JSON fails with Fault::protocol before sending.
+    client_errors::forecast_calls = 0;
+    const mcp::Reply<mcp::ToolResult> malformed =
+        client->call_tool("forecast", "{not json");
+    REQUIRE_FALSE(malformed.has_value());
+    CHECK(malformed.error().fault == mcp::Fault::protocol);
+    CHECK_FALSE(malformed.error().message.empty());
+    CHECK(client_errors::forecast_calls == 0);
+
+    // 3. Unknown tool fails with Fault::rejected and code -32602.
+    const mcp::Reply<mcp::ToolResult> unknown = client->call_tool("no_such_tool", "{}");
+    REQUIRE_FALSE(unknown.has_value());
+    CHECK(unknown.error().fault == mcp::Fault::rejected);
+    CHECK(unknown.error().code == -32602);
+    CHECK_FALSE(unknown.error().message.empty());
+
+    // 4. Invalid range and mcp::fail through call_tool return a value with
+    //    is_error == true and explanatory text.
+    client_errors::forecast_calls = 0;
+    const mcp::Reply<mcp::ToolResult> out_of_range =
+        client->call_tool("forecast", R"({"city":"Oslo","days":99})");
+    REQUIRE(out_of_range.has_value());
+    CHECK(out_of_range->is_error);
+    CHECK(out_of_range->text().find("$.days must be at most 7") != std::string::npos);
+    CHECK(client_errors::forecast_calls == 0);
+
+    const mcp::Reply<mcp::ToolResult> refused_raw =
+        client->call_tool("forecast", R"({"city":""})");
+    REQUIRE(refused_raw.has_value());
+    CHECK(refused_raw->is_error);
+    CHECK(refused_raw->text() == "city must not be empty");
+    CHECK(client_errors::forecast_calls == 1);
+
+    // 5. Tool refusal through typed call maps to Fault::tool with the tool's text.
+    const mcp::Reply<client_errors::Forecast> refused_typed =
+        client->call<^^client_errors::forecast>({.city = "", .days = std::nullopt});
+    REQUIRE_FALSE(refused_typed.has_value());
+    CHECK(refused_typed.error().fault == mcp::Fault::tool);
+    CHECK(refused_typed.error().message == "city must not be empty");
+
+    const mcp::Reply<client_errors::Forecast> range_typed =
+        client->call<^^client_errors::forecast>({.city = "Oslo", .days = 99});
+    REQUIRE_FALSE(range_typed.has_value());
+    CHECK(range_typed.error().fault == mcp::Fault::tool);
+    CHECK(range_typed.error().message.find("$.days must be at most 7") !=
+          std::string::npos);
+
+    // 6. Result incompatible with the requested C++ type maps to Fault::mismatch.
+    const mcp::Reply<std::int32_t> mismatched =
+        client->call<std::int32_t>("forecast", mcp::Json{R"({"city":"Oslo"})"});
+    REQUIRE_FALSE(mismatched.has_value());
+    CHECK(mismatched.error().fault == mcp::Fault::mismatch);
+    CHECK_FALSE(mismatched.error().message.empty());
   }
 }

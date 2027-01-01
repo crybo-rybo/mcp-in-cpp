@@ -805,6 +805,8 @@ namespace declared {
     outlook([[= mcp::skip_null]] std::optional<std::string> city,
             [[= mcp::skip_null]] std::optional<std::int32_t> days);
 
+[[= mcp::tool{"Echo a string"}]] std::string echo(std::string value);
+
 } // namespace declared
 
 namespace {
@@ -813,6 +815,26 @@ struct Arguments {
   std::int32_t a{};
   std::int32_t b{};
 };
+
+// Overload resolution between by-name zero-argument calls, argument objects,
+// and CallOptions.
+static_assert(requires(mcp::Client& client, mcp::CallOptions options,
+                       const mcp::CallOptions const_options, const Arguments& args,
+                       const mcp::Json& json) {
+  client.call<std::int32_t>("count");
+  client.call<std::int32_t>("count", options);
+  client.call<std::int32_t>("count", const_options);
+  client.call<std::int32_t>("count", mcp::CallOptions{});
+  client.call<std::int32_t>("count", {.timeout = 1s});
+  client.call<std::int32_t>("count", {});
+  client.call<void>("count");
+  client.call<mcp::Content>("count");
+  client.call<std::int32_t>("add", args);
+  client.call<std::int32_t>("add", args, options);
+  client.call<std::int32_t>("add", args, {.timeout = 1s});
+  client.call<std::int32_t>("add", json);
+  client.call<std::int32_t>("add", json, options);
+});
 
 } // namespace
 
@@ -899,6 +921,112 @@ TEST_CASE("a typed call without arguments leaves every default argument out") {
           "fine");
     CHECK(opened.script->sent().back().message.find(
               R"("arguments":{"city":"Lima"},"name":"outlook")") != std::string::npos);
+  }
+}
+
+TEST_CASE("a typed call by name without arguments sends an empty object") {
+  for (const mcp::Era era : {mcp::Era::modern, mcp::Era::legacy}) {
+    Opened opened = open_in(era);
+    REQUIRE(opened.client.has_value());
+    std::string answer = R"({"content":[{"type":"text","text":"5"}]})";
+    opened.script->respond = [&answer](Script& server, const Sent& sent) {
+      server.deliver(support::result(sent.id, answer));
+    };
+    mcp::Client& client = *opened.client;
+
+    CHECK(client.call<std::int32_t>("count") == 5);
+    Sent sent = opened.script->sent().back();
+    CHECK(sent.name == "count");
+    CHECK(sent.message.find(R"("arguments":{},"name":"count")") != std::string::npos);
+    CHECK(sent.message.find("progressToken") == std::string::npos);
+
+    const mcp::CallOptions watched{.progress = [](const mcp::ProgressReport&) {}};
+    CHECK(client.call<std::int32_t>("count", watched) == 5);
+    sent = opened.script->sent().back();
+    CHECK(sent.message.find(R"("arguments":{},"name":"count")") != std::string::npos);
+    CHECK(sent.message.find("progressToken") != std::string::npos);
+
+    CHECK(client.call<std::int32_t>(
+              "count", {.progress = [](const mcp::ProgressReport&) {}}) == 5);
+    sent = opened.script->sent().back();
+    CHECK(sent.message.find(R"("arguments":{},"name":"count")") != std::string::npos);
+    CHECK(sent.message.find("progressToken") != std::string::npos);
+
+    CHECK(client.call<std::int32_t>("add", Arguments{.a = 2, .b = 3}, watched) == 5);
+    sent = opened.script->sent().back();
+    CHECK(sent.message.find(R"("arguments":{"a":2,"b":3},"name":"add")") !=
+          std::string::npos);
+    CHECK(sent.message.find("progressToken") != std::string::npos);
+
+    CHECK(client.call<void>("count").has_value());
+    const mcp::Reply<mcp::Content> content = client.call<mcp::Content>("count");
+    REQUIRE(content.has_value());
+    REQUIRE(content->size() == 1);
+
+    // Structured and wrapped results decode as in call<T>(name, arguments).
+    answer = R"({"content":[],"structuredContent":{"result":7}})";
+    CHECK(client.call<std::int32_t>("count") == 7);
+
+    // By-name string calls keep the JSON-string decoding heuristic.
+    answer = R"({"content":[{"type":"text","text":"\"spelled\""}]})";
+    CHECK(client.call<std::string>("count") == "spelled");
+
+    answer = R"({"content":[{"type":"text","text":"plain words"}]})";
+    const mcp::Reply<std::int32_t> mismatched = client.call<std::int32_t>("count");
+    REQUIRE_FALSE(mismatched.has_value());
+    CHECK(mismatched.error().fault == mcp::Fault::mismatch);
+
+    answer = R"({"content":[{"type":"text","text":"not today"}],"isError":true})";
+    const mcp::Reply<std::int32_t> refused = client.call<std::int32_t>("count");
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().fault == mcp::Fault::tool);
+    CHECK(refused.error().message == "not today");
+  }
+}
+
+TEST_CASE("a shared string declaration prefers structured content and otherwise "
+          "preserves literal text") {
+  Opened opened = open_in(mcp::Era::legacy);
+  REQUIRE(opened.client.has_value());
+  std::string answer;
+  opened.script->respond = [&answer](Script& server, const Sent& sent) {
+    server.deliver(support::result(sent.id, answer));
+  };
+  mcp::Client& client = *opened.client;
+
+  // Structured content wins when present, including wrapped third-party forms.
+  answer = R"({"content":[{"type":"text","text":"ignored"}],)"
+           R"("structuredContent":"\"abc\""})";
+  CHECK(client.call<^^declared::echo>({.value = "ignored"}) == R"("abc")");
+  answer = R"({"content":[{"type":"text","text":"ignored"}],)"
+           R"("structuredContent":{"result":"\"wrapped\""}})";
+  CHECK(client.call<^^declared::echo>({.value = "ignored"}) == R"("wrapped")");
+
+  // Without structured content, a shared declaration preserves a text block literally.
+  answer = R"({"content":[{"type":"text","text":"\"abc\""}]})";
+  CHECK(client.call<^^declared::echo>({.value = "ignored"}) == R"("abc")");
+  // By-name calls keep the existing JSON-string decoding heuristic.
+  CHECK(client.call<std::string>("echo", Arguments{}) == "abc");
+
+  answer = R"({"content":[{"type":"text","text":"\"\""}]})";
+  CHECK(client.call<^^declared::echo>({.value = "ignored"}) == R"("")");
+  CHECK(client.call<std::string>("echo", Arguments{}) == "");
+
+  answer = R"({"content":[{"type":"text","text":""}]})";
+  CHECK(client.call<^^declared::echo>({.value = "ignored"}) == "");
+
+  answer = R"({"content":[{"type":"text","text":"a\\nb\\\"c"}]})";
+  CHECK(client.call<^^declared::echo>({.value = "ignored"}) == R"(a\nb\"c)");
+
+  for (const std::string_view mismatch :
+       {R"({"content":[]})",
+        R"({"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]})"}) {
+    INFO(mismatch);
+    answer = mismatch;
+    const mcp::Reply<std::string> bad =
+        client.call<^^declared::echo>({.value = "ignored"});
+    REQUIRE_FALSE(bad.has_value());
+    CHECK(bad.error().fault == mcp::Fault::mismatch);
   }
 }
 

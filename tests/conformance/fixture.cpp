@@ -381,6 +381,59 @@ struct Value {
   return "Streaming complete";
 }
 
+// Exposes an x-mcp-header-annotated string parameter so the 2026-07-28
+// http-custom-header-server-validation scenario exercises HttpEndpoint's
+// custom-header behavior rather than failing as untestable.
+[[= mcp::tool{"Tests custom Mcp-Param HTTP routing header validation"}]] std::string
+    test_custom_header([[
+      = mcp::description{"Routing region"},
+      = mcp::keyword_string{"x-mcp-header", "Region"}
+    ]] std::string region) {
+  return "Region: " + region;
+}
+
+struct JsonSchemaAddress {
+  [[= mcp::skip_null]] std::optional<std::string> street{};
+  [[= mcp::skip_null]] std::optional<std::string> city{};
+};
+
+enum class ContactMethod : std::uint8_t { phone, email };
+
+struct[[= mcp::rename_all{mcp::camel_case}]] JsonSchema202012Args {
+  [[= mcp::skip_null]] std::optional<std::string> name{};
+  [[= mcp::skip_null]] std::optional<JsonSchemaAddress> address{};
+  [[= mcp::skip_null]] std::optional<ContactMethod> contact_method{};
+  [[= mcp::skip_null]] std::optional<std::string> phone{};
+  [[= mcp::skip_null]] std::optional<std::string> email{};
+};
+
+// Validates that mcp::Server preserves JSON Schema 2020-12 keywords (SEP-1613
+// and SEP-2106) verbatim in tools/list. schema-cpp's reflection generator does
+// not automatically emit $schema, non-recursive $defs, or conditional keywords
+// from C++ types, so this tool registers the suite's contract through the
+// public Server::add(BoundTool) API with a real schema-cpp bound handler.
+schemacpp::BoundTool<mcp::Context> json_schema_2020_12_tool() {
+  schemacpp::BoundTool<mcp::Context> tool =
+      schemacpp::make_tool<JsonSchema202012Args, mcp::Context>(
+          "json_schema_2020_12_tool", "Tool with JSON Schema 2020-12 features",
+          [](const JsonSchema202012Args&) { return std::string{"ok"}; });
+  tool.input_schema = mcp::Json{
+      .text =
+          R"({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object",)"
+          R"("$defs":{"address":{"$anchor":"addressDef","type":"object",)"
+          R"("properties":{"street":{"type":"string"},"city":{"type":"string"}}}},)"
+          R"("properties":{"name":{"type":"string"},)"
+          R"("address":{"$ref":"#/$defs/address"},)"
+          R"("contactMethod":{"type":"string","enum":["phone","email"]},)"
+          R"("phone":{"type":"string"},"email":{"type":"string"}},)"
+          R"("allOf":[{"anyOf":[{"required":["phone"]},{"required":["email"]}]}],)"
+          R"("if":{"properties":{"contactMethod":{"const":"phone"}},)"
+          R"("required":["contactMethod"]},)"
+          R"("then":{"required":["phone"]},"else":{"required":["email"]},)"
+          R"("additionalProperties":false})"};
+  return tool;
+}
+
 struct Context {
   std::string context;
 };
@@ -483,6 +536,7 @@ int main(const int argc, const char* const argv[]) {
   }
   mcp::Server server{"mcp-in-cpp-conformance", MCP_TEST_VERSION};
   server.add<^^conformance>();
+  server.add(conformance::json_schema_2020_12_tool());
   if (const mcp::Status status = server.status(); !status) {
     std::cerr << status.error().message << '\n';
     return 1;

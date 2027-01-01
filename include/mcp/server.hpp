@@ -101,6 +101,49 @@ consteval bool has_tools(const std::meta::info entity) {
   return !carrying(entity, ^^schemacpp::tool).empty();
 }
 
+// Whether binding `entity` finds at least one tool, resource, or prompt.
+consteval bool has_endpoints(const std::meta::info entity) {
+  return !carrying(entity, ^^schemacpp::tool).empty() ||
+         !carrying(entity, ^^resource).empty() || !carrying(entity, ^^prompt).empty();
+}
+
+// Why `entity` cannot be registered by add<Entity>(), or empty when it can.
+// `visible_endpoints` is captured at the add<Entity>() call site so later
+// declarations in the same translation unit cannot mask an empty registration.
+// Types are rejected by add<Entity>() itself with a toolbox hint.
+consteval std::string_view entity_diagnostic(const std::meta::info entity,
+                                             const bool visible_endpoints) {
+  if (std::meta::is_type(entity)) {
+    return {};
+  }
+  if (std::meta::is_namespace(entity)) {
+    if (visible_endpoints) {
+      return {};
+    }
+    return static_text_of(
+        "mcp::Server::add(): namespace " +
+        std::string{std::meta::display_string_of(entity)} +
+        " has no visible function carrying mcp::tool, mcp::resource or mcp::prompt; "
+        "check that its annotated declarations are visible in this translation unit");
+  }
+  if (std::meta::is_function(entity)) {
+    if (visible_endpoints) {
+      return {};
+    }
+    return static_text_of(
+        "mcp::Server::add(): " + std::string{std::meta::display_string_of(entity)} +
+        " carries none of mcp::tool, mcp::resource or mcp::prompt; add one of those "
+        "annotations to register it");
+  }
+  return static_text_of(
+      "mcp::Server::add(): " + std::string{std::meta::display_string_of(entity)} +
+      " is neither a namespace nor a function");
+}
+
+consteval std::string_view entity_diagnostic(const std::meta::info entity) {
+  return entity_diagnostic(entity, has_endpoints(entity));
+}
+
 // Whether any function that add<Entity>() binds takes an mcp::Logger.
 consteval bool takes_logger(const std::meta::info entity) {
   std::vector<std::meta::info> functions;
@@ -229,11 +272,19 @@ public:
   Server(std::string name, std::string version);
 
   /// Sets the guidance a client may show its model about how to use the server.
-  Server& instructions(std::string text);
+  Server& instructions(std::string text) &;
+  Server&& instructions(std::string text) && {
+    instructions(std::move(text));
+    return std::move(*this);
+  }
 
   /// Sets how long a client may treat the tool list as fresh (`ttlMs`). The
   /// default is zero: a client asks again whenever it needs the list.
-  Server& list_ttl(std::chrono::milliseconds ttl);
+  Server& list_ttl(std::chrono::milliseconds ttl) &;
+  Server&& list_ttl(const std::chrono::milliseconds ttl) && {
+    list_ttl(ttl);
+    return std::move(*this);
+  }
 
   /// Sets the key that signs the `requestState` a call hands its client under
   /// 2026-07-28, which carries the answers of earlier rounds. The default is a
@@ -241,11 +292,19 @@ public:
   /// that signed it; servers behind one address that share their clients set
   /// one shared secret of 32 random bytes or more. A shorter key makes the
   /// server's status() fail.
-  Server& request_state_key(std::string key);
+  Server& request_state_key(std::string key) &;
+  Server&& request_state_key(std::string key) && {
+    request_state_key(std::move(key));
+    return std::move(*this);
+  }
 
   /// Sets where failures on the server's side are written. The default writes
   /// each line to standard error. An empty function discards them.
-  Server& log(Log sink);
+  Server& log(Log sink) &;
+  Server&& log(Log sink) && {
+    log(std::move(sink));
+    return std::move(*this);
+  }
 
   /// Adds the tools, resources and prompts of a namespace, each in declaration
   /// order, or one function that is any of them.
@@ -257,16 +316,17 @@ public:
   /// mcp::completes on one names what suggests its values.
   /// @tparam Entity Reflection of a namespace or of a function.
   /// @tparam Mode Schema form for bound tools (standard, compact, or strict).
-  /// @tparam Tools, Resources, Prompts Leave defaulted: the functions as the
-  /// calling translation unit sees them.
+  /// @tparam Tools, Resources, Prompts, HasEndpoints Leave defaulted: the
+  /// functions as the calling translation unit sees them at the call site.
   /// @param options What tool argument decoding accepts beyond strict rules;
   /// strict by default.
   template <std::meta::info Entity, SchemaMode Mode = SchemaMode::standard,
             typename Tools = typename
             [:schemacpp::tools_of(Entity, ^^Context):], typename Resources = typename
             [:detail::entries_of(Entity, ^^resource):], typename Prompts = typename
-            [:detail::entries_of(Entity, ^^prompt):]>
-  Server& add(const DecodeOptions& options = {}) {
+            [:detail::entries_of(Entity, ^^prompt):], bool HasEndpoints =
+                                                          detail::has_endpoints(Entity)>
+  Server& add(const DecodeOptions& options = {}) & {
     static_assert(!std::meta::is_type(Entity),
                   "mcp::Server::add<^^T>() takes a namespace or a function; add a "
                   "std::shared_ptr of a class to bind its members as a toolbox");
@@ -276,17 +336,33 @@ public:
       constexpr std::string_view completes = detail::tool_completes_diagnostic(Entity);
       static_assert(completes.empty(), completes);
       if constexpr (problem.empty() && completes.empty()) {
-        logs_ = logs_ || detail::takes_logger(Entity);
-        if constexpr (detail::has_tools(Entity)) {
-          static constexpr std::span<const detail::tool_facts> facts =
-              std::define_static_array(detail::facts_of(Entity));
-          add_bound(schemacpp::bind<Entity, Mode, Context, Tools>(options), facts);
+        constexpr std::string_view entity_problem =
+            detail::entity_diagnostic(Entity, HasEndpoints);
+        static_assert(entity_problem.empty(), entity_problem);
+        if constexpr (entity_problem.empty()) {
+          logs_ = logs_ || detail::takes_logger(Entity);
+          if constexpr (detail::has_tools(Entity)) {
+            static constexpr std::span<const detail::tool_facts> facts =
+                std::define_static_array(detail::facts_of(Entity));
+            add_bound(schemacpp::bind<Entity, Mode, Context, Tools>(options), facts);
+          }
+          add(detail::bind_resources(Resources{}));
+          add(detail::bind_prompts(Prompts{}));
         }
-        add(detail::bind_resources(Resources{}));
-        add(detail::bind_prompts(Prompts{}));
       }
     }
     return *this;
+  }
+
+  template <std::meta::info Entity, SchemaMode Mode = SchemaMode::standard,
+            typename Tools = typename
+            [:schemacpp::tools_of(Entity, ^^Context):], typename Resources = typename
+            [:detail::entries_of(Entity, ^^resource):], typename Prompts = typename
+            [:detail::entries_of(Entity, ^^prompt):], bool HasEndpoints =
+                                                          detail::has_endpoints(Entity)>
+  Server&& add(const DecodeOptions& options = {}) && {
+    add<Entity, Mode, Tools, Resources, Prompts, HasEndpoints>(options);
+    return std::move(*this);
   }
 
   /// Adds the tools, resources and prompts that are member functions of a
@@ -310,7 +386,7 @@ public:
                                                                        typename
             [:detail::entries_of(^^Toolbox, ^^resource):], typename Prompts = typename
             [:detail::entries_of(^^Toolbox, ^^prompt):]>
-  Server& add(std::shared_ptr<Toolbox> toolbox, const DecodeOptions& options = {}) {
+  Server& add(std::shared_ptr<Toolbox> toolbox, const DecodeOptions& options = {}) & {
     constexpr std::string_view problem = detail::toolbox_diagnostic<Toolbox>();
     static_assert(problem.empty(), problem);
     constexpr std::string_view info_problem = detail::tool_info_diagnostic(^^Toolbox);
@@ -335,26 +411,55 @@ public:
     return *this;
   }
 
+  template <SchemaMode Mode, typename Toolbox, typename Tools = typename
+            [:schemacpp::toolbox_tools_of(^^Toolbox, ^^Context):], typename Resources =
+                                                                       typename
+            [:detail::entries_of(^^Toolbox, ^^resource):], typename Prompts = typename
+            [:detail::entries_of(^^Toolbox, ^^prompt):]>
+  Server&& add(std::shared_ptr<Toolbox> toolbox, const DecodeOptions& options = {}) && {
+    add<Mode, Toolbox, Tools, Resources, Prompts>(std::move(toolbox), options);
+    return std::move(*this);
+  }
+
   /// Adds a toolbox using SchemaMode::standard for its tools.
   template <typename Toolbox, typename Tools = typename
             [:schemacpp::toolbox_tools_of(^^Toolbox, ^^Context):], typename Resources =
                                                                        typename
             [:detail::entries_of(^^Toolbox, ^^resource):], typename Prompts = typename
             [:detail::entries_of(^^Toolbox, ^^prompt):]>
-  Server& add(std::shared_ptr<Toolbox> toolbox, const DecodeOptions& options = {}) {
+  Server& add(std::shared_ptr<Toolbox> toolbox, const DecodeOptions& options = {}) & {
     return add<SchemaMode::standard, Toolbox, Tools, Resources, Prompts>(
         std::move(toolbox), options);
+  }
+
+  template <typename Toolbox, typename Tools = typename
+            [:schemacpp::toolbox_tools_of(^^Toolbox, ^^Context):], typename Resources =
+                                                                       typename
+            [:detail::entries_of(^^Toolbox, ^^resource):], typename Prompts = typename
+            [:detail::entries_of(^^Toolbox, ^^prompt):]>
+  Server&& add(std::shared_ptr<Toolbox> toolbox, const DecodeOptions& options = {}) && {
+    add<SchemaMode::standard, Toolbox, Tools, Resources, Prompts>(std::move(toolbox),
+                                                                  options);
+    return std::move(*this);
   }
 
   /// Adds a tool that is already bound, such as one built by
   /// schemacpp::make_tool(). Its result is a value, never mcp::Content, and
   /// annotate() gives it a title and hints.
-  Server& add(schemacpp::BoundTool<Context> tool);
+  Server& add(schemacpp::BoundTool<Context> tool) &;
+  Server&& add(schemacpp::BoundTool<Context> tool) && {
+    add(std::move(tool));
+    return std::move(*this);
+  }
 
   /// Adds tools that are already bound, such as ones built by hand around
   /// schemacpp::make_tool() or schemacpp::bind_handler(). Their results are
   /// values, never mcp::Content, and annotate() gives them a title and hints.
-  Server& add(std::vector<schemacpp::BoundTool<Context>> tools);
+  Server& add(std::vector<schemacpp::BoundTool<Context>> tools) &;
+  Server&& add(std::vector<schemacpp::BoundTool<Context>> tools) && {
+    add(std::move(tools));
+    return std::move(*this);
+  }
 
   /// Sets the title and hints of a tool added already, in place of what it had,
   /// whether from mcp::tool_info or an earlier call. A name that is no tool's
@@ -363,7 +468,11 @@ public:
   ///     server.annotate("lookup", {.title = "Look up", .read_only = true});
   /// @param tool The tool's name.
   /// @param info Its title and hints; what is empty or not given is not sent.
-  Server& annotate(std::string_view tool, ToolInfo info);
+  Server& annotate(std::string_view tool, ToolInfo info) &;
+  Server&& annotate(const std::string_view tool, ToolInfo info) && {
+    annotate(tool, std::move(info));
+    return std::move(*this);
+  }
 
   /// Sets what suggests values for an argument of a prompt added already, in
   /// place of what it had, from mcp::completes or an enum. A prompt or an
@@ -385,9 +494,16 @@ public:
   /// what a provider of mcp::completes does, or an mcp::CompletionProvider.
   template <typename Provider>
   Server& completes(const PromptReference& prompt, const std::string_view argument,
-                    Provider provider) {
+                    Provider provider) & {
     return complete_with(prompt, argument,
                          detail::completion_provider(std::move(provider)));
+  }
+
+  template <typename Provider>
+  Server&& completes(const PromptReference& prompt, const std::string_view argument,
+                     Provider provider) && {
+    completes(prompt, argument, std::move(provider));
+    return std::move(*this);
   }
 
   /// Sets what suggests values for a variable of a resource template added
@@ -397,16 +513,31 @@ public:
   /// @param provider As for a prompt's argument.
   template <typename Provider>
   Server& completes(const ResourceTemplateReference& resource,
-                    const std::string_view variable, Provider provider) {
+                    const std::string_view variable, Provider provider) & {
     return complete_with(resource, variable,
                          detail::completion_provider(std::move(provider)));
   }
 
+  template <typename Provider>
+  Server&& completes(const ResourceTemplateReference& resource,
+                     const std::string_view variable, Provider provider) && {
+    completes(resource, variable, std::move(provider));
+    return std::move(*this);
+  }
+
   /// Adds resources that are already bound.
-  Server& add(std::vector<BoundResource> resources);
+  Server& add(std::vector<BoundResource> resources) &;
+  Server&& add(std::vector<BoundResource> resources) && {
+    add(std::move(resources));
+    return std::move(*this);
+  }
 
   /// Adds prompts that are already bound.
-  Server& add(std::vector<BoundPrompt> prompts);
+  Server& add(std::vector<BoundPrompt> prompts) &;
+  Server&& add(std::vector<BoundPrompt> prompts) && {
+    add(std::move(prompts));
+    return std::move(*this);
+  }
 
   /// Whether the server can be served. It cannot when two of its tools share a
   /// name or one has no handler, when two resources share a URI or two prompts
@@ -522,12 +653,20 @@ private:
 /// serve calls side by side. The server's tools then run side by side too.
 class Connection {
 public:
-  /// @param server The server to speak for. It must outlive the connection and
-  /// must not change while the connection is in use.
+  /// @param server The server to speak for. Keep it in a named variable
+  /// declared before the connection so it outlives the connection, and do not
+  /// change it while the connection is in use:
+  ///
+  ///     mcp::Server server{"demo", "1.0.0"};
+  ///     server.add<^^tools>();
+  ///     mcp::Connection connection{server};
   /// @param max_listen_streams How many `subscriptions/listen` streams it keeps
   /// open at once, over all the clients it serves. One more is refused with an
   /// error until one ends. Zero counts as one.
   explicit Connection(const Server& server, std::size_t max_listen_streams = 1024);
+  Connection(const Server&&, std::size_t = 1024) = delete (
+      "mcp::Connection borrows the server; keep a named mcp::Server alive "
+      "longer than the connection");
   ~Connection();
   Connection(const Connection&) = delete;
   Connection& operator=(const Connection&) = delete;

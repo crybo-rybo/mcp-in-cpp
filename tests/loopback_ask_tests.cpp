@@ -2,12 +2,14 @@
 // runs, through the loopback channel: forms, the model, and the roots, in
 // both eras.
 #include <array>
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <expected>
 #include <map>
 #include <mcp/client.hpp>
 #include <mcp/mcp.hpp>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <schemacpp/schemacpp.hpp>
@@ -309,6 +311,113 @@ TEST_CASE("a sampling handler that refuses fails the call under 2026-07-28") {
       REQUIRE(called.has_value());
       CHECK(called->is_error);
       CHECK(text_of(called).find("not with my model") != std::string::npos);
+    }
+  }
+}
+
+namespace interactive_state {
+
+struct Confirm {
+  bool confirm{};
+};
+
+class Settings {
+public:
+  [[= mcp::tool{"Make a city the home city"}]] mcp::Result<std::string>
+      set_home(std::string city, mcp::Elicitation ask) {
+    ++entries_;
+    mcp::Result<mcp::Answer<Confirm>> answer =
+        ask.form<Confirm>("Make " + city + " the home city?");
+    if (!answer) {
+      return std::unexpected(answer.error());
+    }
+    if (answer->action != mcp::Action::accept || !answer->content->confirm) {
+      return std::string{"nothing changed"};
+    }
+    const std::scoped_lock lock{mutex_};
+    home_ = std::move(city);
+    ++commits_;
+    return "home is now " + home_;
+  }
+
+  int entries() const noexcept { return entries_.load(); }
+  int commits() const {
+    const std::scoped_lock lock{mutex_};
+    return commits_;
+  }
+  std::string home() const {
+    const std::scoped_lock lock{mutex_};
+    return home_;
+  }
+
+private:
+  std::atomic<int> entries_{0};
+  mutable std::mutex mutex_;
+  int commits_{0};
+  std::string home_{"none"};
+};
+
+} // namespace interactive_state
+
+TEST_CASE("interactive tools re-enter under 2026-07-28 while committing side effects "
+          "once after confirmation") {
+  struct Outcome {
+    std::string_view label;
+    mcp::Action action;
+    bool confirm;
+    int expected_commits;
+    std::string_view expected_home;
+    std::string_view expected_reply;
+  };
+  constexpr std::array<Outcome, 4> outcomes{{
+      {"accepted and confirmed", mcp::Action::accept, true, 1, "Oslo",
+       "home is now Oslo"},
+      {"accepted but unconfirmed", mcp::Action::accept, false, 0, "none",
+       "nothing changed"},
+      {"declined", mcp::Action::decline, false, 0, "none", "nothing changed"},
+      {"cancelled", mcp::Action::cancel, false, 0, "none", "nothing changed"},
+  }};
+
+  for (const mcp::Era era : {mcp::Era::modern, mcp::Era::legacy}) {
+    const int expected_entries = era == mcp::Era::modern ? 2 : 1;
+    for (const Outcome& outcome : outcomes) {
+      DYNAMIC_SECTION(
+          std::string{era == mcp::Era::modern ? "2026-07-28 " : "2025-11-25 "} +
+          std::string{outcome.label}) {
+        auto settings = std::make_shared<interactive_state::Settings>();
+        mcp::Server server{"settings", "0.0.1"};
+        server.add(settings);
+        REQUIRE(server.status());
+
+        int forms_shown = 0;
+        mcp::ClientOptions options{
+            .name = "host",
+            .version = "0.1.0",
+            .era = era,
+            .elicitation = [&forms_shown, outcome](const mcp::FormRequest&)
+                -> mcp::Answer<schemacpp::Json> {
+              ++forms_shown;
+              if (outcome.action != mcp::Action::accept) {
+                return {.action = outcome.action, .content = std::nullopt};
+              }
+              return {.action = mcp::Action::accept,
+                      .content =
+                          schemacpp::Json{outcome.confirm ? R"({"confirm":true})"
+                                                          : R"({"confirm":false})"}};
+            }};
+
+        mcp::Reply<mcp::Client> client = mcp::connect(server, options);
+        REQUIRE(client.has_value());
+
+        const mcp::Reply<std::string> reply =
+            client->call<^^interactive_state::Settings::set_home>({.city = "Oslo"});
+        REQUIRE(reply.has_value());
+        CHECK(*reply == outcome.expected_reply);
+        CHECK(forms_shown == 1);
+        CHECK(settings->entries() == expected_entries);
+        CHECK(settings->commits() == outcome.expected_commits);
+        CHECK(settings->home() == outcome.expected_home);
+      }
     }
   }
 }
